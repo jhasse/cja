@@ -1,5 +1,6 @@
 """Tests for FetchContent command."""
 
+import hashlib
 import subprocess
 import tarfile
 import urllib.request
@@ -189,6 +190,34 @@ def test_fetchcontent_wrong_hash(tmp_path: Path) -> None:
         process_commands(commands, ctx)
 
 
+def test_fetchcontent_url_md5(tmp_path: Path) -> None:
+    """URL_MD5 is verified like an MD5 URL_HASH."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    archive = tmp_path / "mylib.tar.gz"
+    archive.write_bytes(_archive_bytes(tmp_path, "1"))
+    md5 = hashlib.md5(archive.read_bytes()).hexdigest()
+
+    def fetch(build: str, url_md5: str) -> None:
+        ctx = BuildContext(source_dir=source_dir, build_dir=tmp_path / build)
+        process_commands(
+            [
+                Command(name="include", args=["FetchContent"], line=1),
+                Command(
+                    name="fetchcontent_declare",
+                    args=["mylib", "URL", archive.as_uri(), "URL_MD5", url_md5],
+                    line=2,
+                ),
+                Command(name="fetchcontent_makeavailable", args=["mylib"], line=3),
+            ],
+            ctx,
+        )
+
+    fetch("build-ok", md5.upper())
+    with pytest.raises(RuntimeError, match="Hash mismatch"):
+        fetch("build-wrong", "0" * 32)
+
+
 def test_fetchcontent_sourceforge_style_download_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,6 +290,71 @@ def test_fetchcontent_retries_empty_src_dir(
     ]
     process_commands(commands, ctx)
     assert (Path(ctx.variables["mylib_SOURCE_DIR"]) / "CMakeLists.txt").exists()
+
+
+def _archive_bytes(tmp_path: Path, version: str) -> bytes:
+    lib_dir = tmp_path / f"mylib-{version}"
+    lib_dir.mkdir()
+    (lib_dir / "CMakeLists.txt").write_text("add_library(mylib STATIC mylib.c)")
+    (lib_dir / "mylib.c").write_text("int mylib_func() { return 0; }")
+    (lib_dir / "version.txt").write_text(version)
+    tar_path = tmp_path / f"mylib-{version}.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as tar:
+        tar.add(lib_dir, arcname="mylib")
+    return tar_path.read_bytes()
+
+
+def test_fetchcontent_url_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed URL replaces the sources fetched from the old one, an unchanged one doesn't."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    build_dir = tmp_path / "build"
+    archives = {
+        "https://example.com/v1.tar.gz": _archive_bytes(tmp_path, "1"),
+        "https://example.com/v2.tar.gz": _archive_bytes(tmp_path, "2"),
+    }
+    downloads: list[str] = []
+
+    def fake_urlopen(url: str) -> _FakeResponse:
+        downloads.append(url)
+        return _FakeResponse(archives[url])
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    def fetch(url: str, *options: str) -> Path:
+        ctx = BuildContext(source_dir=source_dir, build_dir=build_dir)
+        process_commands(
+            [
+                Command(name="include", args=["FetchContent"], line=1),
+                Command(
+                    name="fetchcontent_declare", args=["mylib", "URL", url, *options], line=2
+                ),
+                Command(name="fetchcontent_makeavailable", args=["mylib"], line=3),
+            ],
+            ctx,
+        )
+        return Path(ctx.variables["mylib_SOURCE_DIR"])
+
+    v1, v2 = "https://example.com/v1.tar.gz", "https://example.com/v2.tar.gz"
+    assert (fetch(v1) / "version.txt").read_text() == "1"
+    assert (fetch(v1) / "version.txt").read_text() == "1"
+    assert downloads == [v1]
+
+    assert (fetch(v2) / "version.txt").read_text() == "2"
+    assert downloads == [v1, v2]
+    assert (fetch(v2) / "version.txt").read_text() == "2"
+    assert downloads == [v1, v2]
+
+    # The same URL can serve something else, which is what the hash is for
+    sha = hashlib.sha256(archives[v2]).hexdigest()
+    fetch(v2, "URL_HASH", f"SHA256={sha}")
+    assert downloads == [v1, v2, v2]
+    fetch(v2, "URL_HASH", f"SHA256={sha}")
+    assert downloads == [v1, v2, v2]
+    fetch(v2, "URL_MD5", hashlib.md5(archives[v2]).hexdigest())
+    assert downloads == [v1, v2, v2, v2]
+    fetch(v2, "URL_MD5", hashlib.md5(archives[v2]).hexdigest(), "TIMEOUT", "5")
+    assert downloads == [v1, v2, v2, v2]
 
 
 def test_fetchcontent_git_commit_hash(tmp_path: Path) -> None:

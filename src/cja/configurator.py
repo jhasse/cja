@@ -742,6 +742,7 @@ def process_commands(
 
             url = None
             url_hash = None
+            url_md5 = None
             git_repo = None
             git_tag = None
             git_shallow = False
@@ -755,6 +756,7 @@ def process_commands(
                 if arg_idx + 1 < len(info.args) and key in (
                     "URL",
                     "URL_HASH",
+                    "URL_MD5",
                     "GIT_REPOSITORY",
                     "GIT_TAG",
                     "GIT_SHALLOW",
@@ -768,6 +770,8 @@ def process_commands(
                         url = val
                     elif key == "URL_HASH":
                         url_hash = val
+                    elif key == "URL_MD5":
+                        url_md5 = val
                     elif key == "GIT_REPOSITORY":
                         git_repo = val
                     elif key == "GIT_TAG":
@@ -829,7 +833,26 @@ def process_commands(
                     src_dir = deps_dir / f"{name.lower()}-src"
                 deps_dir.mkdir(parents=True, exist_ok=True)
 
-                if fetch_source_needs_populate(src_dir):
+                # Like CMake, notice a changed URL or URL_HASH. Not for a
+                # SOURCE_DIR: it's not ours to delete (e.g. CPM_SOURCE_CACHE).
+                # Only options that decide which archive is used: not e.g.
+                # HTTP_HEADER or TIMEOUT, which cja ignores.
+                download_info = "".join(
+                    f"{key} {';'.join(_fetchcontent_values(info.args, key))}\n"
+                    for key in ("URL", "URL_HASH", "URL_MD5")
+                    if key in info.args
+                )
+                info_file = deps_dir / f"{src_dir.name}.download-info"
+                is_stale = (
+                    not declared_source_dir
+                    and src_dir.exists()
+                    and (
+                        not info_file.exists()
+                        or info_file.read_text(encoding="utf-8") != download_info
+                    )
+                )
+
+                if fetch_source_needs_populate(src_dir) or is_stale:
                     print(f"Downloading {name} from {url}")
                     archive_name = archive_filename_from_url(url) or Path(url).name
                     if not archive_name or archive_name in (".", "/", "download"):
@@ -859,8 +882,10 @@ def process_commands(
                                     f.write(chunk)
                                     progress.update(task_id, advance=len(chunk))
 
-                    if url_hash:
-                        algo, expected = url_hash.split("=")
+                    expected_hashes = [url_hash.split("=")] if url_hash else []
+                    if url_md5:
+                        expected_hashes.append(["MD5", url_md5])
+                    for algo, expected in expected_hashes:
                         h = hashlib.new(algo.lower())
                         h.update(download_file.read_bytes())
                         actual = h.hexdigest()
@@ -869,6 +894,8 @@ def process_commands(
                                 f"Hash mismatch for {url}: expected {expected}, got {actual}"
                             )
 
+                    if is_stale and src_dir.exists():
+                        shutil.rmtree(src_dir)
                     src_dir.mkdir(parents=True, exist_ok=True)
                     try:
                         extract_archive(download_file, src_dir)
@@ -885,6 +912,8 @@ def process_commands(
                         raise RuntimeError(
                             f"Extracted archive for {name} from {url} into an empty directory"
                         )
+                    if not declared_source_dir:
+                        info_file.write_text(download_info, encoding="utf-8")
             elif git_repo:
                 if declared_source_dir:
                     src_dir = resolve_fetch_path(declared_source_dir)
