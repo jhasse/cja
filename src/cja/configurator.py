@@ -743,6 +743,7 @@ def process_commands(
             url = None
             url_hash = None
             url_md5 = None
+            extract_timestamp = None
             git_repo = None
             git_tag = None
             git_shallow = False
@@ -757,6 +758,7 @@ def process_commands(
                     "URL",
                     "URL_HASH",
                     "URL_MD5",
+                    "DOWNLOAD_EXTRACT_TIMESTAMP",
                     "GIT_REPOSITORY",
                     "GIT_TAG",
                     "GIT_SHALLOW",
@@ -772,6 +774,8 @@ def process_commands(
                         url_hash = val
                     elif key == "URL_MD5":
                         url_md5 = val
+                    elif key == "DOWNLOAD_EXTRACT_TIMESTAMP":
+                        extract_timestamp = val
                     elif key == "GIT_REPOSITORY":
                         git_repo = val
                     elif key == "GIT_TAG":
@@ -833,15 +837,15 @@ def process_commands(
                     src_dir = deps_dir / f"{name.lower()}-src"
                 deps_dir.mkdir(parents=True, exist_ok=True)
 
-                # Like CMake, notice a changed URL or URL_HASH. Not for a
-                # SOURCE_DIR: it's not ours to delete (e.g. CPM_SOURCE_CACHE).
-                # Only options that decide which archive is used: not e.g.
-                # HTTP_HEADER or TIMEOUT, which cja ignores.
+                # SOURCE_DIR may be a shared cache and isn't ours to delete.
+                # Track the download and extraction options cja supports.
                 download_info = "".join(
                     f"{key} {';'.join(_fetchcontent_values(info.args, key))}\n"
                     for key in ("URL", "URL_HASH", "URL_MD5")
                     if key in info.args
                 )
+                if extract_timestamp is not None:
+                    download_info += f"DOWNLOAD_EXTRACT_TIMESTAMP {extract_timestamp}\n"
                 info_file = deps_dir / f"{src_dir.name}.download-info"
                 is_stale = (
                     not declared_source_dir
@@ -898,7 +902,11 @@ def process_commands(
                         shutil.rmtree(src_dir)
                     src_dir.mkdir(parents=True, exist_ok=True)
                     try:
-                        extract_archive(download_file, src_dir)
+                        extract_archive(
+                            download_file,
+                            src_dir,
+                            preserve_timestamps=is_truthy(extract_timestamp or ""),
+                        )
                         flatten_single_extracted_subdir(src_dir)
                     except Exception:
                         # Don't leave an empty source dir that blocks retries.

@@ -1,6 +1,8 @@
 """Tests for utility helpers."""
 
+import os
 import tarfile
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,6 +69,31 @@ def test_extract_archive_content_probe(tmp_path: Path) -> None:
     dest.mkdir()
     extract_archive(archive, dest)
     assert (dest / "hello.txt").read_text() == "hi\n"
+
+
+@pytest.mark.parametrize("kind", ["tar", "zip"])
+@pytest.mark.parametrize("preserve", [False, True])
+def test_extract_archive_timestamps(tmp_path: Path, kind: str, preserve: bool) -> None:
+    payload = tmp_path / "hello.txt"
+    payload.write_text("hi\n")
+    old_timestamp = 946684800
+    os.utime(payload, (old_timestamp, old_timestamp))
+    archive = tmp_path / ("payload.tar.gz" if kind == "tar" else "payload.zip")
+    if kind == "tar":
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(payload, arcname="nested/hello.txt")
+    else:
+        with zipfile.ZipFile(archive, "w") as zip_ref:
+            zip_ref.write(payload, arcname="nested/hello.txt")
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    extract_archive(archive, dest, preserve_timestamps=preserve)
+    mtime = (dest / "nested" / "hello.txt").stat().st_mtime
+    if preserve:
+        assert abs(mtime - old_timestamp) <= 2
+    else:
+        assert mtime > old_timestamp
 
 
 def test_make_relative_with_relative_root(tmp_path: Path, monkeypatch) -> None:

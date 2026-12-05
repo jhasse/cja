@@ -5,6 +5,7 @@ import shlex
 import shutil
 import sys
 import tarfile
+import time
 import zipfile
 from collections.abc import Callable, Iterable
 from pathlib import Path, PurePath
@@ -38,16 +39,46 @@ def archive_filename_from_url(url: str) -> str | None:
     return None
 
 
-def extract_archive(archive: Path, destination: Path) -> None:
+def extract_archive(
+    archive: Path, destination: Path, *, preserve_timestamps: bool = False
+) -> None:
     """Extract a zip or tar archive into *destination*.
 
     Format is taken from the filename when possible; otherwise zip/tar are
     probed from the file contents so URLs without a normal extension still work.
+    Unless *preserve_timestamps* is set, the extracted files get the time of the
+    extraction (like CMake's CMP0135 NEW), so that what is built from them is
+    rebuilt when they're replaced by older ones.
     """
+    _unpack_archive(archive, destination, preserve_timestamps)
+    if not preserve_timestamps:
+        for root, _, files in os.walk(destination):
+            for name in files:
+                path = Path(root) / name
+                if not path.is_symlink():
+                    os.utime(path, None)
+            os.utime(root, None)
+
+
+def _extract_zip(archive: Path, destination: Path, preserve_timestamps: bool) -> None:
+    with zipfile.ZipFile(archive, "r") as zip_ref:
+        if not preserve_timestamps:
+            zip_ref.extractall(destination)
+            return
+        # extractall() would give them the time of the extraction. Children
+        # first, as adding to a directory changes its timestamp.
+        extracted = [
+            (Path(zip_ref.extract(info, destination)), info) for info in zip_ref.infolist()
+        ]
+        for path, info in reversed(extracted):
+            timestamp = time.mktime((*info.date_time, 0, 0, -1))
+            os.utime(path, (timestamp, timestamp))
+
+
+def _unpack_archive(archive: Path, destination: Path, preserve_timestamps: bool) -> None:
     name = archive.name.lower()
     if name.endswith(".zip"):
-        with zipfile.ZipFile(archive, "r") as zip_ref:
-            zip_ref.extractall(destination)
+        _extract_zip(archive, destination, preserve_timestamps)
         return
     if name.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar")):
         with tarfile.open(archive, "r:*") as tar_ref:
@@ -55,8 +86,7 @@ def extract_archive(archive: Path, destination: Path) -> None:
         return
 
     if zipfile.is_zipfile(archive):
-        with zipfile.ZipFile(archive, "r") as zip_ref:
-            zip_ref.extractall(destination)
+        _extract_zip(archive, destination, preserve_timestamps)
         return
     try:
         with tarfile.open(archive, "r:*") as tar_ref:

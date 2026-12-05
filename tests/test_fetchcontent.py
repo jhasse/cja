@@ -1,7 +1,10 @@
 """Tests for FetchContent command."""
 
 import hashlib
+import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.request
 from pathlib import Path
@@ -355,6 +358,68 @@ def test_fetchcontent_url_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert downloads == [v1, v2, v2, v2]
     fetch(v2, "URL_MD5", hashlib.md5(archives[v2]).hexdigest(), "TIMEOUT", "5")
     assert downloads == [v1, v2, v2, v2]
+
+
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is required")
+def test_fetchcontent_update_rebuilds_dependents(tmp_path: Path) -> None:
+    """Re-extracted older files still cause Ninja to rebuild their dependents."""
+    source_dir = tmp_path / "project"
+    source_dir.mkdir()
+    urls = []
+    for version in ("1", "2"):
+        lib_dir = tmp_path / f"lib-{version}"
+        lib_dir.mkdir()
+        (lib_dir / "CMakeLists.txt").write_text("add_library(mylib STATIC mylib.c)")
+        (lib_dir / "mylib.c").write_text("int mylib_func() { return 0; }")
+        (lib_dir / "version.txt").write_text(version)
+        archive = tmp_path / f"lib-{version}.tar.gz"
+
+        def old_timestamp(info: tarfile.TarInfo) -> tarfile.TarInfo:
+            info.mtime = 946684800
+            return info
+
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(lib_dir, arcname="mylib", filter=old_timestamp)
+        urls.append(archive.as_uri())
+
+    def fetch(url: str, *options: str) -> Path:
+        ctx = BuildContext(source_dir=source_dir, build_dir=source_dir / "build")
+        process_commands(
+            [
+                Command(name="include", args=["FetchContent"], line=1),
+                Command(
+                    name="fetchcontent_declare",
+                    args=["mylib", "URL", url, *options],
+                    line=2,
+                ),
+                Command(name="fetchcontent_makeavailable", args=["mylib"], line=3),
+            ],
+            ctx,
+        )
+        return Path(ctx.variables["mylib_SOURCE_DIR"]) / "version.txt"
+
+    fetch(urls[0])
+    (source_dir / "build.ninja").write_text(
+        'rule copy\n'
+        f'  command = "{sys.executable}" -c "'
+        "from pathlib import Path; "
+        "Path('result').write_text(Path('build/_deps/mylib-src/version.txt').read_text())"
+        '"\n'
+        "build result: copy build/_deps/mylib-src/version.txt\n"
+    )
+    subprocess.run(["ninja"], cwd=source_dir, check=True, capture_output=True)
+    result = source_dir / "result"
+    assert result.read_text() == "1"
+    os.utime(result, (978307200, 978307200))
+
+    fetch(urls[1])
+    subprocess.run(["ninja"], cwd=source_dir, check=True, capture_output=True)
+    assert result.read_text() == "2"
+
+    preserved = fetch(urls[1], "DOWNLOAD_EXTRACT_TIMESTAMP", "TRUE")
+    assert preserved.stat().st_mtime == 946684800
+    refreshed = fetch(urls[1], "DOWNLOAD_EXTRACT_TIMESTAMP", "FALSE")
+    assert refreshed.stat().st_mtime > result.stat().st_mtime
 
 
 def test_fetchcontent_git_commit_hash(tmp_path: Path) -> None:
