@@ -2570,6 +2570,50 @@ def generate_ninja(
                     deps.append(resolved)
             return deps
 
+        def _languages_of_sources(target: Library | Executable) -> set[str]:
+            """The languages that a target's sources are compiled as, those of
+            $<TARGET_OBJECTS:...> among them included."""
+            usage = expand_link_libraries(target.name, target.link_libraries)
+            languages: set[str] = set()
+            for source in _sources_with_interface_sources(target.sources, usage):
+                name = target_objects_target(source)
+                library = ctx.get_library(name) if name is not None else None
+                if library is not None and library is not target:
+                    sources = library.sources
+                elif name is None:
+                    sources = [source]
+                else:
+                    continue
+                languages.update(
+                    _source_language(s)
+                    for s in sources
+                    if target_objects_target(s) is None
+                    and is_compilable_source(s)
+                    and not is_header(s)
+                )
+            return languages
+
+        link_languages: dict[str, str] = {}
+
+        def _link_language(target: Library | Executable) -> str:
+            """C or CXX, which a target is linked as, like CMake does.
+
+            That's its LINKER_LANGUAGE property, or CXX if it or a static
+            library that it links has C++ sources: what it links of them may
+            need the C++ runtime.
+            """
+            if target.name not in link_languages:
+                language = target.properties.get("LINKER_LANGUAGE", "")
+                if language not in ("C", "CXX"):
+                    languages = _languages_of_sources(target)
+                    for name in order_link_libraries(target.name, target.link_libraries):
+                        library = ctx.get_library(name)
+                        if library is not None and library.lib_type in ("STATIC", "OBJECT"):
+                            languages |= _languages_of_sources(library)
+                    language = "CXX" if "CXX" in languages else "C"
+                link_languages[target.name] = language
+            return link_languages[target.name]
+
         order_nodes: dict[str, str | None] = {}
 
         def _order_node(target: Library | Executable) -> str | None:
@@ -2780,7 +2824,6 @@ def generate_ninja(
                 # Interface libraries are usage requirements only.
                 continue
             objects: list[str] = []
-            uses_cxx = False
 
             # Collect compile flags from global options, compile definitions, compile features, include dirs, and linked libraries
             target_dir = lib.source_dir or ctx.source_dir
@@ -2950,7 +2993,6 @@ def generate_ninja(
                     rule = "asm"
                 elif is_cxx:
                     rule = "cxx"
-                    uses_cxx = True
                 else:
                     rule = "cc"
 
@@ -3066,10 +3108,7 @@ def generate_ninja(
                 lib_name = target_files[lib.name]
 
                 register_output(lib_name, lib.defined_file, lib.defined_line)
-                linker_language = lib.properties.get("LINKER_LANGUAGE", "")
-                if linker_language in ("C", "CXX"):
-                    uses_cxx = linker_language == "CXX"
-                link_rule = "solink_cxx" if uses_cxx else "solink"
+                link_rule = "solink_cxx" if _link_language(lib) == "CXX" else "solink"
                 # Linked once the outputs of all libraries are known, as
                 # libraries defined later can be among the dependencies.
                 shared_links.append(
@@ -3134,7 +3173,6 @@ def generate_ninja(
 
         for exe in ctx.executables:
             objects: list[str] = []
-            uses_cxx = False
             # For compile flags, we only follow public dependencies
             expanded_compile_libraries = expand_link_libraries(
                 exe.name, exe.link_libraries
@@ -3307,7 +3345,6 @@ def generate_ninja(
                     rule = "asm"
                 elif is_cxx:
                     rule = "cxx"
-                    uses_cxx = True
                 else:
                     rule = "cc"
 
@@ -3464,10 +3501,7 @@ def generate_ninja(
             # Link
             exe_name = target_files[exe.name]
             register_output(exe_name, exe.defined_file, exe.defined_line)
-            linker_language = exe.properties.get("LINKER_LANGUAGE", "")
-            if linker_language in ("C", "CXX"):
-                uses_cxx = linker_language == "CXX"
-            link_rule = "link_cxx" if uses_cxx else "link"
+            link_rule = "link_cxx" if _link_language(exe) == "CXX" else "link"
             variables: dict[str, str | list[str] | None] = {}
             if link_flags:
                 variables["libs"] = " ".join(link_flags)
