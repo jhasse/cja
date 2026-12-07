@@ -1811,14 +1811,30 @@ def generate_ninja(
         }
         target_files_abs = {k: _absolute_target_file(v) for k, v in target_files.items()}
 
+        def _built_target_file(name: str) -> str | None:
+            """The ninja node of the file of a target that is built here, by
+            its name or an alias. None for others, e.g. imported targets."""
+            target = ctx.get_executable(name) or ctx.get_library(name)
+            return target_files.get(target.name) if target else None
+
         def _format_command(
-            command: list[str], *, verbatim: bool, current_target: str | None = None
+            command: list[str],
+            *,
+            verbatim: bool,
+            current_target: str | None = None,
+            used_targets: list[str] | None = None,
         ) -> str:
             """Format one COMMAND argv, substituting target names with their files.
 
             ``current_target`` is the target that a build event like POST_BUILD
             belongs to, which $<TARGET_PROPERTY:prop> is about.
+
+            ``used_targets`` gets the ninja nodes of the targets built here
+            that the command runs or that it refers to with $<TARGET_FILE:...>.
+            Like in CMake, they have to be built before it, but it doesn't
+            have to run again when they change.
             """
+            target_file_uses: list[str] = []
             expanded = [
                 strip_generator_expressions(
                     c,
@@ -1827,12 +1843,19 @@ def generate_ninja(
                     target_files_abs,
                     target_property=ctx.target_property,
                     current_target=current_target,
+                    target_file_uses=target_file_uses,
                 )
                 for c in command
             ]
             runs_target = bool(expanded) and expanded[0] in executable_files
             if runs_target:
+                target_file_uses.insert(0, expanded[0])
                 expanded[0] = _absolute_target_file(executable_files[expanded[0]])
+            if used_targets is not None:
+                for name in target_file_uses:
+                    node = _built_target_file(name)
+                    if node is not None and node not in used_targets:
+                        used_targets.append(node)
             parts = []
             for index, arg in enumerate(expanded):
                 if ctx.cja_cmd and arg == ctx.variables.get("CMAKE_COMMAND"):
@@ -1898,8 +1921,11 @@ def generate_ninja(
         ):
 
             # Process multiple commands
+            used_targets: list[str] = []
             cmd_parts: list[str] = [
-                _format_command(command, verbatim=custom_cmd.verbatim)
+                _format_command(
+                    command, verbatim=custom_cmd.verbatim, used_targets=used_targets
+                )
                 for command in custom_cmd.commands
             ]
 
@@ -1925,6 +1951,7 @@ def generate_ninja(
                 outputs,
                 "custom_command",
                 depends,
+                order_only=[node for node in used_targets if node not in depends] or None,
                 variables={"cmd": cmd_str},
                 implicit_outputs=byproducts or None,
                 pool="console" if custom_cmd.uses_terminal else None,
@@ -1954,10 +1981,16 @@ def generate_ninja(
 
             if ct.commands:
                 # Custom target with commands: use custom_command rule
+                ct_used_targets: list[str] = []
                 ct_cmd_parts: list[str] = [
-                    _format_command(command, verbatim=ct.verbatim)
+                    _format_command(
+                        command, verbatim=ct.verbatim, used_targets=ct_used_targets
+                    )
                     for command in ct.commands
                 ]
+                for node in ct_used_targets:
+                    if node not in ct_depends and node not in ct_dep_order_only:
+                        ct_dep_order_only.append(node)
 
                 if ct.working_directory:
                     ct_wd = _expand_genex(ct.working_directory)
@@ -3214,6 +3247,7 @@ def generate_ninja(
                 stamp_path = str(ctx.build_dir.absolute() / stamp_rel)
                 cmake_cmd_parts = ctx.cja_cmd or [ctx.variables["CMAKE_COMMAND"]]
                 pb_cmd_parts: list[str] = []
+                pb_used_targets: list[str] = []
                 pb_directory: str | None = None
                 pb_changed_directory = False
                 for pb_cmd in exe.post_build_commands:
@@ -3240,6 +3274,7 @@ def generate_ninja(
                             pb_cmd.command,
                             verbatim=pb_cmd.verbatim,
                             current_target=exe.name,
+                            used_targets=pb_used_targets,
                         )
                     )
                 # Touch the stamp so ninja skips this step when nothing has changed
@@ -3252,6 +3287,8 @@ def generate_ninja(
                     [stamp],
                     "custom_command",
                     [exe_name],
+                    order_only=[node for node in pb_used_targets if node != exe_name]
+                    or None,
                     variables={"cmd": pb_cmd_str},
                     implicit_outputs=post_build_byproducts[exe.name] or None,
                 )

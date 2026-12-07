@@ -550,6 +550,7 @@ def strip_generator_expressions(
     current_target: str | None = None,
     require_current_target: bool = False,
     require_compile_language: bool = False,
+    target_file_uses: list[str] | None = None,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -562,6 +563,10 @@ def strip_generator_expressions(
 
     ``target_objects`` gives what ``$<TARGET_OBJECTS:tgt>`` becomes; without
     it that is empty too.
+
+    ``target_file_uses`` gets the names of the targets that a
+    ``$<TARGET_FILE:tgt>`` is evaluated for: like in CMake, what uses the file
+    of a target depends on that target.
 
     ``compile_language`` is the language being compiled (e.g. ``"C"``,
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
@@ -696,6 +701,8 @@ def strip_generator_expressions(
         if content.startswith("TARGET_FILE:"):
             target_name = expand_text(content[len("TARGET_FILE:") :])
             if target_files and target_name in target_files:
+                if target_file_uses is not None and target_name not in target_file_uses:
+                    target_file_uses.append(target_name)
                 return target_files[target_name]
             return ""
         if content.startswith("TARGET_PROPERTY:"):

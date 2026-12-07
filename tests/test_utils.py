@@ -244,6 +244,27 @@ def test_strip_generator_expressions_target_file() -> None:
     assert strip_generator_expressions("$<TARGET_FILE:unknown>") == ""
 
 
+def test_strip_generator_expressions_target_file_uses() -> None:
+    """The targets that $<TARGET_FILE:...> is evaluated for are recorded."""
+    target_files = {"app": "$builddir/app", "lib": "$builddir/liblib.a"}
+    target_file_dirs = {"app": "$builddir", "other": "$builddir/sub"}
+    uses: list[str] = []
+    value = (
+        "$<TARGET_FILE:lib> $<TARGET_FILE:app> $<TARGET_FILE:lib> $<TARGET_FILE:unknown>"
+        " $<TARGET_FILE_DIR:other> $<$<BOOL:OFF>:$<TARGET_FILE:other>>"
+    )
+    assert (
+        strip_generator_expressions(
+            value,
+            target_file_dirs=target_file_dirs,
+            target_files=target_files,
+            target_file_uses=uses,
+        )
+        == "$builddir/liblib.a $builddir/app $builddir/liblib.a  $builddir/sub "
+    )
+    assert uses == ["lib", "app"]
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

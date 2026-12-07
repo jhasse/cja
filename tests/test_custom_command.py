@@ -728,6 +728,120 @@ def test_add_custom_command_command_named_like_a_library(tmp_path: Path) -> None
     assert any("echo done" in line for line in commands)
 
 
+def _build_statements(ninja_file: Path) -> dict[str, str]:
+    """The dependencies of the build statements of a ninja file, by their
+    first output."""
+    ninja = re.sub(r"\$\n\s*", "", ninja_file.read_text())
+    statements: dict[str, str] = {}
+    for line in ninja.splitlines():
+        match = re.match(r"build (\S+)[^:]*: \S+ ?(.*)", line)
+        if match:
+            statements[match.group(1)] = match.group(2)
+    return statements
+
+
+def test_custom_command_is_built_after_the_targets_it_uses(tmp_path: Path) -> None:
+    """Like in CMake, the executable that is a COMMAND and the targets of
+    $<TARGET_FILE:...> are built before a custom command, without running it
+    again when they change. That's what DEPENDS is for."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.19)\n"
+        "project(UsedTargetsTest C)\n"
+        "add_executable(tool tool.c)\n"
+        "add_executable(ns::tool ALIAS tool)\n"
+        "add_executable(other tool.c)\n"
+        "add_library(helper STATIC lib.c)\n"
+        "add_executable(imported IMPORTED)\n"
+        'set_target_properties(imported PROPERTIES IMPORTED_LOCATION "${CMAKE_COMMAND}")\n'
+        "add_custom_command(OUTPUT name.txt COMMAND tool name.txt VERBATIM)\n"
+        "add_custom_command(OUTPUT alias.txt COMMAND ns::tool alias.txt VERBATIM)\n"
+        "add_custom_command(OUTPUT file.txt\n"
+        "    COMMAND $<TARGET_FILE:tool> file.txt VERBATIM)\n"
+        "add_custom_command(OUTPUT args.txt\n"
+        "    COMMAND tool args.txt $<TARGET_FILE:other> COMMAND tool $<TARGET_FILE:helper>\n"
+        "    VERBATIM)\n"
+        "add_custom_command(OUTPUT depends.txt\n"
+        "    COMMAND tool depends.txt $<TARGET_FILE:other> DEPENDS tool VERBATIM)\n"
+        "add_custom_command(OUTPUT dir.txt\n"
+        "    COMMAND ${CMAKE_COMMAND} -E touch dir.txt $<TARGET_FILE_DIR:tool> VERBATIM)\n"
+        "add_custom_command(OUTPUT unused.txt\n"
+        "    COMMAND ${CMAKE_COMMAND} -E touch unused.txt $<$<BOOL:OFF>:$<TARGET_FILE:tool>>\n"
+        "    VERBATIM)\n"
+        "add_custom_command(OUTPUT imported.txt COMMAND imported -E touch imported.txt\n"
+        "    VERBATIM)\n"
+        "add_custom_target(all_outputs ALL DEPENDS name.txt alias.txt file.txt args.txt\n"
+        "    depends.txt dir.txt unused.txt imported.txt)\n"
+    )
+    (tmp_path / "tool.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "lib.c").write_text("int f(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    statements = _build_statements(tmp_path / "build.ninja")
+    tool = f"$builddir/tool{EXE_EXT}"
+    other = f"$builddir/other{EXE_EXT}"
+    helper = next(output for output in statements if f"helper{LIB_EXT}" in output)
+    assert statements["$builddir/name.txt"] == f"|| {tool}"
+    assert statements["$builddir/alias.txt"] == f"|| {tool}"
+    assert statements["$builddir/file.txt"] == f"|| {tool}"
+    assert statements["$builddir/args.txt"] == f"|| {tool} {other} {helper}"
+    # A target of DEPENDS isn't listed again.
+    assert statements["$builddir/depends.txt"] == f"{tool} || {other}"
+    # Not for the directory of a target, for what isn't evaluated or for
+    # targets that aren't built here
+    assert statements["$builddir/dir.txt"] == ""
+    assert statements["$builddir/unused.txt"] == ""
+    assert statements["$builddir/imported.txt"] == ""
+
+
+def test_custom_target_is_built_after_the_targets_it_uses(tmp_path: Path) -> None:
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.19)\n"
+        "project(UsedTargetsTest C)\n"
+        "add_executable(tool tool.c)\n"
+        "add_executable(other tool.c)\n"
+        "add_custom_target(run COMMAND tool $<TARGET_FILE:other> VERBATIM)\n"
+        "add_custom_target(run_after_other COMMAND tool VERBATIM)\n"
+        "add_dependencies(run_after_other other)\n"
+    )
+    (tmp_path / "tool.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    statements = _build_statements(tmp_path / "build.ninja")
+    tool = f"$builddir/tool{EXE_EXT}"
+    other = f"$builddir/other{EXE_EXT}"
+    assert statements["$builddir/run.stamp"] == f"|| {tool} {other}"
+    assert statements["$builddir/run_after_other.stamp"] == f"|| {other} {tool}"
+
+
+def test_post_build_is_run_after_the_targets_it_uses(tmp_path: Path) -> None:
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.19)\n"
+        "project(UsedTargetsTest C)\n"
+        "add_executable(tool tool.c)\n"
+        "add_executable(other tool.c)\n"
+        "add_executable(app tool.c)\n"
+        "add_custom_command(TARGET app POST_BUILD\n"
+        "    COMMAND tool $<TARGET_FILE:app> COMMAND $<TARGET_FILE:other> VERBATIM)\n"
+    )
+    (tmp_path / "tool.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    statements = _build_statements(tmp_path / "build.ninja")
+    app = f"$builddir/app{EXE_EXT}"
+    tool = f"$builddir/tool{EXE_EXT}"
+    other = f"$builddir/other{EXE_EXT}"
+    assert statements["$builddir/CMakeFiles/app.post_build"] == f"{app} || {tool} {other}"
+
+
 def test_add_custom_command_depends_on_executable_target(tmp_path: Path) -> None:
     """DEPENDS on an executable target name resolves to the built binary."""
     from cja.generator import configure
