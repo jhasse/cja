@@ -2880,7 +2880,10 @@ def handle_cmake_parse_arguments(
     if unparsed:
         ctx.variables[f"{prefix}_UNPARSED_ARGUMENTS"] = join(unparsed)
     if missing:
-        ctx.variables[f"{prefix}_KEYWORDS_MISSING_VALUES"] = ";".join(missing)
+        # Like in CMake, each of them once and in alphabetical order
+        ctx.variables[f"{prefix}_KEYWORDS_MISSING_VALUES"] = ";".join(
+            sorted(set(missing))
+        )
 
 
 def handle_math(

@@ -355,6 +355,28 @@ parse_argv(MULTI OTHER "")
     assert ctx.variables["ARGV_MISSING"] == "MULTI"
 
 
+def test_cmake_parse_arguments_keywords_missing_values_are_sorted() -> None:
+    """Like in CMake, the keywords without values are listed in alphabetical
+    order, and one that is given several times only once."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(
+            name="cmake_parse_arguments",
+            args=[
+                "ARG",
+                "",
+                "ONE;TWO",
+                "MULTI;OTHER",
+                *("TWO", "OTHER", "ONE", "MULTI", "TWO", "MULTI"),
+            ],
+            line=1,
+        ),
+    ]
+    process_commands(commands, ctx)
+
+    assert ctx.variables["ARG_KEYWORDS_MISSING_VALUES"] == "MULTI;ONE;OTHER;TWO"
+
+
 def test_cmake_parse_arguments_missing_options_list() -> None:
     """Test cmake_parse_arguments with omitted options list (CPM.cmake style)."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
