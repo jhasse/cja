@@ -830,6 +830,28 @@ def strip_generator_expressions(
                 expand_text(prop_args[0]), expand_text(prop_args[1])
             )
             return value or ""
+        if content.startswith("GENEX_EVAL:"):
+            # What the content evaluates to is evaluated once more, e.g. the
+            # generator expressions in the value of a property.
+            return expand_text(expand_text(content[len("GENEX_EVAL:") :]))
+        if content.startswith("TARGET_GENEX_EVAL:"):
+            # The same, about another target
+            args = split_top_level(content[len("TARGET_GENEX_EVAL:") :], ",", maxsplit=1)
+            if len(args) != 2:
+                return ""
+            return strip_generator_expressions(
+                expand_text(args[1]),
+                variables,
+                target_file_dirs,
+                target_files,
+                compile_language,
+                target_property,
+                target_objects,
+                current_target=expand_text(args[0]),
+                require_compile_language=require_compile_language,
+                target_file_uses=target_file_uses,
+                require_target_files=require_target_files,
+            )
         if content.startswith("TARGET_OBJECTS:"):
             if target_objects is None:
                 return ""

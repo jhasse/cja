@@ -350,6 +350,36 @@ def test_strip_generator_expressions_shell_path(monkeypatch: pytest.MonkeyPatch)
     assert strip_generator_expressions("$<SHELL_PATH:C:/a/b;D:/c>") == "C:\\a\\b;D:\\c"
 
 
+def test_strip_generator_expressions_genex_eval() -> None:
+    """What $<GENEX_EVAL:...> and $<TARGET_GENEX_EVAL:...> have is evaluated
+    once more: the second about another target."""
+    properties = {
+        ("app", "NAME"): "app",
+        ("lib", "NAME"): "lib",
+        ("app", "MYPROP"): "$<1:x>-$<TARGET_PROPERTY:NAME>",
+        ("app", "NESTED"): "$<TARGET_PROPERTY:app,MYPROP>",
+    }
+
+    def evaluate(value: str) -> str:
+        return strip_generator_expressions(
+            value,
+            target_property=lambda target, prop: properties.get((target, prop)),
+            current_target="app",
+        )
+
+    assert evaluate("$<TARGET_PROPERTY:app,MYPROP>") == "$<1:x>-$<TARGET_PROPERTY:NAME>"
+    assert evaluate("$<GENEX_EVAL:$<TARGET_PROPERTY:app,MYPROP>>") == "x-app"
+    # Only once more
+    assert (
+        evaluate("$<GENEX_EVAL:$<TARGET_PROPERTY:app,NESTED>>")
+        == "$<1:x>-$<TARGET_PROPERTY:NAME>"
+    )
+    assert evaluate("$<TARGET_GENEX_EVAL:app,$<TARGET_PROPERTY:app,MYPROP>>") == "x-app"
+    assert evaluate("$<TARGET_GENEX_EVAL:lib,$<TARGET_PROPERTY:app,MYPROP>>") == "x-lib"
+    # The expression may have commas.
+    assert evaluate("$<TARGET_GENEX_EVAL:lib,a,b>") == "a,b"
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (
