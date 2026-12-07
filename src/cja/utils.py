@@ -835,6 +835,31 @@ def strip_generator_expressions(
             ]
             current = variables.get("CMAKE_CXX_COMPILER_ID", "")
             return "1" if current and current in args else "0"
+        if name in ("C_COMPILER_FRONTEND_VARIANT", "CXX_COMPILER_FRONTEND_VARIANT"):
+            current = variables.get(f"CMAKE_{name}", "")
+            if not colon:
+                return current
+            variants = [expand_text(a) for a in split_top_level(rest, ",")]
+            return "1" if current and current in variants else "0"
+        if name == "COMPILE_LANG_AND_ID" and colon:
+            # $<COMPILE_LANG_AND_ID:language,compiler_ids...>
+            args = split_top_level(rest, ",")
+            if len(args) < 2:
+                return ""
+            if compile_language is None:
+                if require_compile_language:
+                    raise CompileLanguageNeeded
+                return "0"
+            language, *ids = (expand_text(arg) for arg in args)
+            current = variables.get(f"CMAKE_{language}_COMPILER_ID", "")
+            return "1" if compile_language == language and current in ids else "0"
+        if name in ("LINK_ONLY", "COMPILE_ONLY", "HOST_LINK", "BUILD_LOCAL_INTERFACE"):
+            # cja takes the usage requirements of what's linked and links
+            # what's used, also with $<LINK_ONLY:...> and $<COMPILE_ONLY:...>.
+            return expand_text(rest)
+        if name == "DEVICE_LINK" and colon:
+            # Only for CUDA
+            return ""
         if content.startswith("C_COMPILER_ID:"):
             args = [
                 a for a in split_top_level(content[len("C_COMPILER_ID:") :], ",") if a

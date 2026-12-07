@@ -464,6 +464,51 @@ def test_strip_generator_expressions_targets_needed() -> None:
             strip_generator_expressions(value, require_targets=True)
 
 
+@pytest.mark.parametrize(
+    ("value", "language", "expected"),
+    [
+        ("$<COMPILE_LANG_AND_ID:C,Clang,GNU>", "C", "1"),
+        ("$<COMPILE_LANG_AND_ID:C,GNU>", "C", "0"),
+        ("$<COMPILE_LANG_AND_ID:CXX,Clang>", "C", "0"),
+        ("$<COMPILE_LANG_AND_ID:CXX,Clang>", "CXX", "1"),
+        ("$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>", "CXX", ""),
+        # Without the language being compiled, like $<COMPILE_LANGUAGE:...>
+        ("$<COMPILE_LANG_AND_ID:C,Clang>", None, "0"),
+        ("$<C_COMPILER_FRONTEND_VARIANT>", None, "GNU"),
+        ("$<CXX_COMPILER_FRONTEND_VARIANT:GNU>", None, "1"),
+        ("$<CXX_COMPILER_FRONTEND_VARIANT:MSVC>", None, "0"),
+        ("$<CXX_COMPILER_FRONTEND_VARIANT:MSVC,GNU>", None, "1"),
+        # What cja links and uses either way
+        ("$<LINK_ONLY:dep>", None, "dep"),
+        ("$<COMPILE_ONLY:dep>", None, "dep"),
+        ("$<HOST_LINK:-lfoo>", None, "-lfoo"),
+        ("$<BUILD_LOCAL_INTERFACE:dir>", None, "dir"),
+        ("$<DEVICE_LINK:-lcudart>", None, ""),
+    ],
+)
+def test_strip_generator_expressions_compilers(
+    value: str, language: str | None, expected: str
+) -> None:
+    """Like in CMake 4.3"""
+    variables = {
+        "CMAKE_C_COMPILER_ID": "Clang",
+        "CMAKE_CXX_COMPILER_ID": "Clang",
+        "CMAKE_C_COMPILER_FRONTEND_VARIANT": "GNU",
+        "CMAKE_CXX_COMPILER_FRONTEND_VARIANT": "GNU",
+    }
+    assert (
+        strip_generator_expressions(value, variables, compile_language=language)
+        == expected
+    )
+
+
+def test_strip_generator_expressions_compile_lang_and_id_needs_language() -> None:
+    with pytest.raises(CompileLanguageNeeded):
+        strip_generator_expressions(
+            "$<COMPILE_LANG_AND_ID:C,Clang>", require_compile_language=True
+        )
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (

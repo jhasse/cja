@@ -125,6 +125,9 @@ def test_compiler_id_variables(tmp_path: Path) -> None:
     assert ctx.variables["CMAKE_CXX_COMPILER"] == "clang++"
     assert ctx.variables["CMAKE_C_COMPILER_ID"] == "GNU"
     assert ctx.variables["CMAKE_CXX_COMPILER_ID"] == "Clang"
+    # Like CMake with GCC and Clang
+    assert ctx.variables["CMAKE_C_COMPILER_FRONTEND_VARIANT"] == "GNU"
+    assert ctx.variables["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] == "GNU"
 
 
 def test_compile_features_variables(tmp_path: Path) -> None:

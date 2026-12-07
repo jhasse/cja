@@ -4048,6 +4048,9 @@ def configure(
     )
     ctx.variables["CMAKE_C_COMPILE_FEATURES"] = _C_COMPILE_FEATURES
     ctx.variables["CMAKE_CXX_COMPILE_FEATURES"] = _CXX_COMPILE_FEATURES
+    # cja only supports compilers with a GNU-like command line.
+    ctx.variables["CMAKE_C_COMPILER_FRONTEND_VARIANT"] = "GNU"
+    ctx.variables["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] = "GNU"
     for lang, compiler in (("C", ctx.c_compiler), ("CXX", ctx.cxx_compiler)):
         flags = ctx.variables.get(f"CMAKE_{lang}_FLAGS", "")
         default = _infer_standard_default(compiler, lang, flags)
