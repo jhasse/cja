@@ -354,7 +354,8 @@ def evaluate_condition(
                     match = re.search(cmake_regex_to_python(right_val), left_val)
                     if match:
                         variables["CMAKE_MATCH_0"] = match.group(0)
-                        for idx, group in enumerate(match.groups(), start=1):
+                        # A group that isn't part of the match is empty
+                        for idx, group in enumerate(match.groups(""), start=1):
                             variables[f"CMAKE_MATCH_{idx}"] = group
                         return True
                     return False

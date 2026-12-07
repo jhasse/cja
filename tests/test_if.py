@@ -146,6 +146,16 @@ class TestEvaluateCondition:
         )
         assert variables["CMAKE_MATCH_1"] == "libogg-1.3.5"
 
+    def test_matches_unmatched_group_is_empty(self) -> None:
+        """A group that isn't part of the match is empty, e.g. an optional one."""
+        variables = {"version": "1.3"}
+        regex = r"^([0-9]+)\.([0-9]+)(\.([0-9]+))?$"
+        assert evaluate_condition(["version", "MATCHES", regex], variables) is True
+        assert variables["CMAKE_MATCH_1"] == "1"
+        assert variables["CMAKE_MATCH_2"] == "3"
+        assert variables["CMAKE_MATCH_3"] == ""
+        assert variables["CMAKE_MATCH_4"] == ""
+
     def test_in_list(self) -> None:
         variables = {"L": "a;c_std_99;;b", "ITEM": "b"}
         assert evaluate_condition(["c_std_99", "IN_LIST", "L"], variables) is True
@@ -528,3 +538,17 @@ class TestConditionArguments:
             'if([[${L}]] STREQUAL "\\${L}")\n  set(LITERAL yes)\nendif()\n'
         )
         assert ctx.variables["LITERAL"] == "yes"
+
+
+class TestMatchVariables:
+    """Tests for the CMAKE_MATCH_<n> variables of if(MATCHES)."""
+
+    def test_unmatched_group_expands_to_nothing(self) -> None:
+        ctx = _run(
+            'if("1.3" MATCHES "^([0-9]+)\\\\.([0-9]+)(\\\\.([0-9]+))?$")\n'
+            '  set(VERSION "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")\n'
+            '  set(PATCH "[${CMAKE_MATCH_4}]")\n'
+            "endif()\n"
+        )
+        assert ctx.variables["VERSION"] == "1.3"
+        assert ctx.variables["PATCH"] == "[]"
