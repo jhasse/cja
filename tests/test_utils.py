@@ -313,6 +313,43 @@ def test_strip_generator_expressions_comparisons(value: str, expected: str) -> N
     assert strip_generator_expressions(value, variables) == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<ANGLE-R>", ">"),
+        ("$<QUOTE>", '"'),
+        ("$<MAKE_C_IDENTIFIER:abc>", "abc"),
+        ("$<MAKE_C_IDENTIFIER:1a-b.c>", "_1a_b_c"),
+        ("$<MAKE_C_IDENTIFIER:>", ""),
+        # Each byte of a character that isn't ASCII
+        ("$<MAKE_C_IDENTIFIER:\u00e4+x>", "___x"),
+        # The first one is kept, also of empty elements.
+        ("$<REMOVE_DUPLICATES:a;b;a;;c;b>", "a;b;;c"),
+        ("$<REMOVE_DUPLICATES:>", ""),
+        ("$<FILTER:a1;b2;a3,INCLUDE,^a>", "a1;a3"),
+        ("$<FILTER:a1;b2;a3,EXCLUDE,^a>", "b2"),
+        ("$<FILTER:a1;;b2,EXCLUDE,^a>", ";b2"),
+        ("$<FILTER:,INCLUDE,a>", ""),
+        ("$<CONFIGURATION>", "Debug"),
+    ],
+)
+def test_strip_generator_expressions_strings_and_lists(value: str, expected: str) -> None:
+    """Like in CMake 4.3"""
+    assert strip_generator_expressions(value, {"CMAKE_BUILD_TYPE": "Debug"}) == expected
+
+
+def test_strip_generator_expressions_shell_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The paths of a list are joined like in PATH, and on Windows they have
+    backslashes."""
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    assert strip_generator_expressions("$<SHELL_PATH:/a/b c>") == "/a/b c"
+    assert strip_generator_expressions("$<SHELL_PATH:/a/b;/c/d>") == "/a/b:/c/d"
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    assert strip_generator_expressions("$<SHELL_PATH:C:/a/b;D:/c>") == "C:\\a\\b;D:\\c"
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (

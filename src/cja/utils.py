@@ -686,6 +686,42 @@ def strip_generator_expressions(
             return ";"
         if content == "COMMA":
             return ","
+        if content == "ANGLE-R":
+            return ">"
+        if content == "QUOTE":
+            return '"'
+        if content.startswith("MAKE_C_IDENTIFIER:"):
+            # Like CMake, each byte of the UTF-8 text that can't be in an
+            # identifier is replaced.
+            text = expand_text(content[len("MAKE_C_IDENTIFIER:") :])
+            identifier = "".join(
+                chr(byte) if chr(byte).isascii() and (chr(byte).isalnum() or byte == 95)
+                else "_"
+                for byte in text.encode()
+            )
+            return f"_{identifier}" if identifier[:1].isdigit() else identifier
+        if content.startswith("REMOVE_DUPLICATES:"):
+            items = expand_text(content[len("REMOVE_DUPLICATES:") :]).split(";")
+            return ";".join(dict.fromkeys(items))
+        if content.startswith("FILTER:"):
+            args = split_top_level(content[len("FILTER:") :], ",")
+            if len(args) != 3:
+                return ""
+            items_text, mode, regex = (expand_text(arg) for arg in args)
+            if mode not in ("INCLUDE", "EXCLUDE") or not items_text:
+                return ""
+            pattern = re.compile(cmake_regex_to_python(regex))
+            return ";".join(
+                item
+                for item in items_text.split(";")
+                if (pattern.search(item) is not None) == (mode == "INCLUDE")
+            )
+        if content.startswith("SHELL_PATH:"):
+            # Each of the paths of a list, joined like in PATH
+            paths = expand_text(content[len("SHELL_PATH:") :]).split(";")
+            if platform.system() == "Windows":
+                return ";".join(path.replace("/", "\\") for path in paths)
+            return ":".join(paths)
         if content.startswith("JOIN:"):
             # $<JOIN:list,glue>: everything after the first comma is the glue
             args = split_top_level(content[len("JOIN:") :], ",", maxsplit=1)
@@ -810,7 +846,7 @@ def strip_generator_expressions(
                     for library in expand_text(item).split(";")
                     if library
                 )
-        if content == "CONFIG":
+        if content in ("CONFIG", "CONFIGURATION"):
             return variables.get("CMAKE_BUILD_TYPE", "")
         if content.startswith("CONFIG:"):
             current = variables.get("CMAKE_BUILD_TYPE", "")
