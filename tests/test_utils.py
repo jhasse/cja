@@ -257,6 +257,62 @@ def test_strip_generator_expressions_if_with_wrong_parameters() -> None:
     assert strip_generator_expressions("$<IF:1,a,b,c>") == ""
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<EQUAL:1,1>", "1"),
+        ("$<EQUAL:1,2>", "0"),
+        ("$<EQUAL:-1,-1>", "1"),
+        ("$<EQUAL:+1,1>", "1"),
+        # Like C's strtol(): hexadecimal, octal and leading whitespace
+        ("$<EQUAL:0x10,16>", "1"),
+        ("$<EQUAL:0X10,16>", "1"),
+        ("$<EQUAL:-0x10,-16>", "1"),
+        ("$<EQUAL:010,8>", "1"),
+        ("$<EQUAL:010,10>", "0"),
+        ("$<EQUAL:007,7>", "1"),
+        ("$<EQUAL: 1,1>", "1"),
+        # And CMake's binary numbers
+        ("$<EQUAL:0b11,3>", "1"),
+        ("$<EQUAL:-0b11,-3>", "1"),
+        ("$<VERSION_LESS:1.2,1.10>", "1"),
+        ("$<VERSION_GREATER:1.10,1.2>", "1"),
+        ("$<VERSION_GREATER:1.2,1.2>", "0"),
+        ("$<VERSION_EQUAL:1.2,1.2.0>", "1"),
+        ("$<VERSION_EQUAL:01.2,1.02>", "1"),
+        ("$<VERSION_EQUAL:1.2,1.3>", "0"),
+        ("$<VERSION_LESS_EQUAL:1.2,1.2>", "1"),
+        ("$<VERSION_LESS_EQUAL:1.3,1.2>", "0"),
+        ("$<VERSION_GREATER_EQUAL:2,10>", "0"),
+        ("$<VERSION_GREATER_EQUAL:10,2>", "1"),
+        ("$<VERSION_GREATER:1.2.3.4.5,1.2.3.4>", "1"),
+        ("$<VERSION_LESS:1.2a,1.10>", "1"),
+        ("$<VERSION_LESS:,1>", "1"),
+        ("$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,9>", "1"),
+        ("$<$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,99>:new>", ""),
+        ("$<STRLESS:a,b>", "1"),
+        ("$<STRLESS:a,a>", "0"),
+        ("$<STRLESS:,a>", "1"),
+        ("$<STRLESS_EQUAL:b,b>", "1"),
+        ("$<STRGREATER:b,a>", "1"),
+        ("$<STRGREATER:B,a>", "0"),
+        ("$<STRGREATER_EQUAL:a,b>", "0"),
+        ("$<IN_LIST:a,a;b>", "1"),
+        ("$<IN_LIST:c,a;b>", "0"),
+        ("$<IN_LIST:A,a;b>", "0"),
+        # Empty elements count, but a list isn't an element.
+        ("$<IN_LIST:,a;;b>", "1"),
+        ("$<IN_LIST:,a;b>", "0"),
+        ("$<IN_LIST:,>", "1"),
+        ("$<IN_LIST:a;b,a;b>", "0"),
+    ],
+)
+def test_strip_generator_expressions_comparisons(value: str, expected: str) -> None:
+    """Like in CMake 4.3"""
+    variables = {"CMAKE_CXX_COMPILER_VERSION": "22.1.8"}
+    assert strip_generator_expressions(value, variables) == expected
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (

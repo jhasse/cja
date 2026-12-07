@@ -507,6 +507,43 @@ def compare_versions(left: str, right: str) -> int:
         i, j = left_match.end(), right_match.end()
 
 
+_GENEX_INTEGER_RE = re.compile(
+    r"[ \t\n\v\f\r]*([+-]?)(?:(0[xX])([0-9a-fA-F]+)|(0)([0-7]*)|([1-9][0-9]*))"
+)
+
+
+def _parse_genex_integer(text: str) -> int | None:
+    """An integer of $<EQUAL:...> like CMake reads it, or None if it isn't one.
+
+    Like C's strtol() with base 0, after leading whitespace and a sign 0x
+    starts a hexadecimal number and 0 an octal one. CMake adds 0b for a
+    binary one.
+    """
+    negative = text.startswith("-")
+    for prefix in ("0b", "0B", "-0b", "-0B", "+0b", "+0B"):
+        if text.startswith(prefix):
+            digits = text[len(prefix) :]
+            if not re.fullmatch(r"[01]+", digits):
+                return None
+            value = int(digits, 2)
+            return -value if negative else value
+    match = _GENEX_INTEGER_RE.fullmatch(text)
+    if match is None:
+        return None
+    sign, hex_prefix, hex_digits, _, octal_digits, decimal = match.groups()
+    if hex_prefix:
+        value = int(hex_digits, 16)
+    elif decimal:
+        value = int(decimal)
+    else:
+        value = int(octal_digits or "0", 8)
+    value = -value if sign == "-" else value
+    # Like a C long
+    if not -(2**63) <= value < 2**63:
+        return None
+    return value
+
+
 # How $<LINK_LIBRARY:feature,...> links each of its libraries
 _LINK_LIBRARY_FEATURES = {
     "DEFAULT": "{}",
@@ -514,6 +551,21 @@ _LINK_LIBRARY_FEATURES = {
     "WEAK_FRAMEWORK": "-Wl,-weak_framework,{}",
     "NEEDED_FRAMEWORK": "-Wl,-needed_framework,{}",
     "REEXPORT_FRAMEWORK": "-Wl,-reexport_framework,{}",
+}
+
+# The comparisons of two values: what's compared and the orders (-1 for less,
+# 0 for equal, 1 for greater) for which they are true
+_GENEX_COMPARISONS: dict[str, tuple[str, tuple[int, ...]]] = {
+    "EQUAL": ("INTEGER", (0,)),
+    "VERSION_LESS": ("VERSION", (-1,)),
+    "VERSION_LESS_EQUAL": ("VERSION", (-1, 0)),
+    "VERSION_EQUAL": ("VERSION", (0,)),
+    "VERSION_GREATER_EQUAL": ("VERSION", (0, 1)),
+    "VERSION_GREATER": ("VERSION", (1,)),
+    "STRLESS": ("STR", (-1,)),
+    "STRLESS_EQUAL": ("STR", (-1, 0)),
+    "STRGREATER_EQUAL": ("STR", (0, 1)),
+    "STRGREATER": ("STR", (1,)),
 }
 
 _TARGET_OBJECTS = re.compile(r"\$<TARGET_OBJECTS:([^<>;]+)>")
@@ -610,12 +662,6 @@ def strip_generator_expressions(
         parts.append(text[start:])
         return parts
 
-    def version_tuple(v: str) -> tuple[int, ...]:
-        try:
-            return tuple(int(x) for x in re.split(r"[^0-9]", v) if x)
-        except ValueError:
-            return (0,)
-
     def find_genex_end(text: str, start: int) -> int:
         depth = 1
         i = start + 2
@@ -664,16 +710,31 @@ def strip_generator_expressions(
             if len(args) == 2:
                 return "1" if expand_text(args[0]) == expand_text(args[1]) else "0"
             return "0"
-        if content.startswith("VERSION_LESS:"):
-            args = split_top_level(content[len("VERSION_LESS:") :], ",", maxsplit=1)
-            if len(args) == 2:
-                return (
-                    "1"
-                    if version_tuple(expand_text(args[0]))
-                    < version_tuple(expand_text(args[1]))
-                    else "0"
-                )
-            return "0"
+        name, colon, rest = content.partition(":")
+        if colon and name in _GENEX_COMPARISONS:
+            args = split_top_level(rest, ",")
+            if len(args) != 2:
+                return ""
+            left, right = (expand_text(arg) for arg in args)
+            kind, accepts = _GENEX_COMPARISONS[name]
+            if kind == "VERSION":
+                order = compare_versions(left, right)
+            elif kind == "STR":
+                order = (left > right) - (left < right)
+            else:
+                numbers = _parse_genex_integer(left), _parse_genex_integer(right)
+                if numbers[0] is None or numbers[1] is None:
+                    return ""
+                order = (numbers[0] > numbers[1]) - (numbers[0] < numbers[1])
+            return "1" if order in accepts else "0"
+        if content.startswith("IN_LIST:"):
+            args = split_top_level(content[len("IN_LIST:") :], ",")
+            if len(args) != 2:
+                return ""
+            # Like in CMake, the list may have empty elements, but a list
+            # isn't an element of another one.
+            item = expand_text(args[0])
+            return "1" if item in expand_text(args[1]).split(";") else "0"
         if content == "CXX_COMPILER_ID":
             return variables.get("CMAKE_CXX_COMPILER_ID", "")
         if content == "C_COMPILER_ID":
