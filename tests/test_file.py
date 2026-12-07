@@ -589,7 +589,7 @@ def test_file_generate_once_all_targets_are_known(tmp_path: Path) -> None:
     (tmp_path / "sub" / "CMakeLists.txt").write_text(
         "file(GENERATE OUTPUT content.txt\n"
         "    CONTENT \"$<TARGET_FILE:tool> $<TARGET_PROPERTY:tool,VERSION>\")\n"
-        "file(GENERATE OUTPUT input.txt INPUT $<$<BOOL:1>:in.txt>)\n"
+        "file(GENERATE OUTPUT input.txt INPUT $<IF:$<BOOL:1>,in.txt,other.txt>)\n"
         "file(GENERATE OUTPUT skipped.txt CONTENT x\n"
         "    CONDITION $<STREQUAL:$<TARGET_FILE_DIR:tool>,elsewhere>)\n"
     )

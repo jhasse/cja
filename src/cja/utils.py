@@ -776,6 +776,14 @@ def strip_generator_expressions(
             ]
             return "1" if compile_language in langs else "0"
 
+        if content.startswith("IF:"):
+            # $<IF:condition,true_string,false_string>. Like in CMake, only
+            # the string that's chosen is evaluated.
+            args = split_top_level(content[len("IF:") :], ",")
+            if len(args) != 3:
+                return ""
+            return expand_text(args[1] if is_truthy(expand_text(args[0])) else args[2])
+
         # Generic conditional form: $<condition:string>
         cond_parts = split_top_level(content, ":", maxsplit=1)
         if len(cond_parts) == 2:

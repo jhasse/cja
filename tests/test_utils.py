@@ -203,6 +203,60 @@ def test_strip_generator_expressions_require_compile_language() -> None:
     assert evaluate("$<$<BOOL:ON>:-Wall>") == "-Wall"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<IF:1,a,b>", "a"),
+        ("$<IF:0,a,b>", "b"),
+        ("$<IF:1,,b>", ""),
+        ("$<IF:0,a,>", ""),
+        ("$<IF:$<CONFIG:Debug>,debug,other>", "debug"),
+        ("$<IF:$<CONFIG:Release>,release,other>", "other"),
+        # Commas in the strings are $<COMMA>, and they may be lists.
+        ("$<IF:$<BOOL:ON>,x$<COMMA>y,z>", "x,y"),
+        ("$<IF:1,a;b,c>", "a;b"),
+        ("$<IF:0,a,$<IF:1,nested,b>>", "nested"),
+        ("-D$<IF:$<PLATFORM_ID:Linux>,LINUX,OTHER>=1", "-DLINUX=1"),
+        # Not a condition named "IF"
+        ("$<$<IF:1,0,1>:hidden>", ""),
+    ],
+)
+def test_strip_generator_expressions_if(value: str, expected: str) -> None:
+    variables = {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_SYSTEM_NAME": "Linux"}
+    assert strip_generator_expressions(value, variables) == expected
+
+
+def test_strip_generator_expressions_if_only_evaluates_the_chosen_string() -> None:
+    """Like in CMake 3.28 and later: what the other string would need or use
+    doesn't matter."""
+    assert (
+        strip_generator_expressions(
+            "$<IF:1,a,$<TARGET_FILE:app>>", require_target_files=True
+        )
+        == "a"
+    )
+    assert (
+        strip_generator_expressions(
+            "$<IF:0,$<TARGET_PROPERTY:prop>,b>", require_current_target=True
+        )
+        == "b"
+    )
+    uses: list[str] = []
+    strip_generator_expressions(
+        "$<IF:0,$<TARGET_FILE:a>,$<TARGET_FILE:b>>",
+        target_files={"a": "/a", "b": "/b"},
+        target_file_uses=uses,
+    )
+    assert uses == ["b"]
+
+
+def test_strip_generator_expressions_if_with_wrong_parameters() -> None:
+    """CMake rejects them. cja doesn't report errors in generator expressions
+    yet: they're empty instead of taking a string by mistake."""
+    assert strip_generator_expressions("$<IF:1,a>") == ""
+    assert strip_generator_expressions("$<IF:1,a,b,c>") == ""
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (

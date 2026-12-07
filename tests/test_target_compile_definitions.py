@@ -123,6 +123,32 @@ def test_target_compile_definitions_platform_id_genex(tmp_path: Path) -> None:
     assert "-DSAME_NAME" in content
 
 
+def test_target_compile_definitions_if_genex(tmp_path: Path) -> None:
+    """$<IF:condition,true_string,false_string> is one of the strings."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.10)\n"
+        "project(IfTest C)\n"
+        "add_executable(app main.c)\n"
+        "target_compile_definitions(app PRIVATE\n"
+        "    $<IF:$<CONFIG:Debug>,DEBUG_BUILD,OTHER_BUILD>\n"
+        "    $<IF:$<CONFIG:Release>,RELEASE_BUILD,NOT_RELEASE>)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    content = (tmp_path / "build.ninja").read_text()
+    cflags = next(
+        line for line in content.splitlines() if line.startswith("  cflags = ")
+    )
+    # Without what the toolchain adds on Windows
+    definitions = [flag for flag in cflags.split() if flag.startswith("-D")]
+    assert definitions[-2:] == ["-DDEBUG_BUILD", "-DNOT_RELEASE"]
+    assert not any("BUILD" in flag for flag in definitions[:-2])
+
+
 def test_target_compile_definitions_genex_space_separated_values(tmp_path: Path) -> None:
     """Space-separated genex values should emit separate -D flags."""
     ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
