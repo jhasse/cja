@@ -311,6 +311,50 @@ parse_argv(MULTI "a;b" c MULTI "d;e")
     assert ctx.variables["ARGV_MULTI"] == r"a\;b;c;d\;e"
 
 
+def test_cmake_parse_arguments_multi_value_keyword_without_values() -> None:
+    """Like in CMake, a multi-value keyword without any values isn't defined,
+    also if there's a variable of that name already."""
+    from cja.parser import parse
+
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    process_commands(
+        parse(
+            r"""
+macro(report prefix)
+  foreach(name MULTI OTHER)
+    if(DEFINED ARG_${name})
+      set(${prefix}_${name} "[${ARG_${name}}]" PARENT_SCOPE)
+    endif()
+  endforeach()
+  set(${prefix}_MISSING "${ARG_KEYWORDS_MISSING_VALUES}" PARENT_SCOPE)
+endmacro()
+function(classic)
+  set(ARG_MULTI before)
+  cmake_parse_arguments(ARG "" "" "MULTI;OTHER" ${ARGN})
+  report(CLASSIC)
+endfunction()
+classic(MULTI OTHER x)
+function(parse_argv)
+  set(ARG_MULTI before)
+  cmake_parse_arguments(PARSE_ARGV 0 ARG "" "" "MULTI;OTHER")
+  report(ARGV)
+endfunction()
+parse_argv(MULTI OTHER "")
+"""
+        ),
+        ctx,
+        strict=True,
+    )
+
+    assert "CLASSIC_MULTI" not in ctx.variables
+    assert ctx.variables["CLASSIC_OTHER"] == "[x]"
+    assert ctx.variables["CLASSIC_MISSING"] == "MULTI"
+    assert "ARGV_MULTI" not in ctx.variables
+    # With PARSE_ARGV, an empty argument is a value.
+    assert ctx.variables["ARGV_OTHER"] == "[]"
+    assert ctx.variables["ARGV_MISSING"] == "MULTI"
+
+
 def test_cmake_parse_arguments_missing_options_list() -> None:
     """Test cmake_parse_arguments with omitted options list (CPM.cmake style)."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))

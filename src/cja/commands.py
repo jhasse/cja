@@ -2871,7 +2871,8 @@ def handle_cmake_parse_arguments(
                 i += 1
             if len(collected) == count:
                 missing.append(token)
-            ctx.variables[f"{prefix}_{token}"] = join(collected)
+            else:
+                ctx.variables[f"{prefix}_{token}"] = join(collected)
             continue
         unparsed.append(token)
         i += 1
