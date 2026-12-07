@@ -2,6 +2,8 @@
 
 import platform
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -120,8 +122,34 @@ def test_add_test_working_directory(tmp_path: Path) -> None:
 
     ninja_content = _unwrap(ninja_path.read_text())
 
-    # Absolute path outside source dir: cd with full path
-    assert _in_dir("/tmp/testdir", f"$builddir/myapp{EXE_EXT}") in ninja_content
+    # Absolute path outside source dir: cd with full path, and like CMake,
+    # the executable is run by its absolute path then.
+    executable = (tmp_path / "build" / f"myapp{EXE_EXT}").as_posix()
+    assert _in_dir("/tmp/testdir", executable) in ninja_content.replace("\\", "/")
+
+
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is not installed")
+def test_run_executable_in_working_directory(tmp_path: Path) -> None:
+    """The executable of a test is found in whichever directory it runs."""
+    from cja.generator import configure
+
+    (tmp_path / "data").mkdir()
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(WorkingDirectories C)\n"
+        "enable_testing()\n"
+        "add_executable(app main.c)\n"
+        "file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/sub)\n"
+        "add_test(NAME in_build COMMAND app)\n"
+        "add_test(NAME in_build_sub COMMAND app WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/sub)\n"
+        "add_test(NAME in_source COMMAND app WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})\n"
+        "add_test(NAME in_source_sub COMMAND app\n"
+        "    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/data)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", quiet=True)
+    subprocess.run(["ninja", "test"], cwd=tmp_path, check=True, capture_output=True)
 
 
 def test_add_test_working_directory_source_dir(tmp_path: Path) -> None:

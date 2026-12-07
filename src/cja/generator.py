@@ -3771,18 +3771,11 @@ def generate_ninja(
 
                 exe_name = cmd[0]
                 cmd = [_quote_test_arg(a) for a in cmd]
-                if exe_name in exe_outputs:
-                    # Unescaped, so that Ninja expands $builddir
-                    target_exe = exe_outputs[exe_name]
-                    if is_builddir and target_exe.startswith("$builddir/"):
-                        cmd[0] = "./" + target_exe[len("$builddir/") :]
-                    else:
-                        cmd[0] = target_exe
+                target_exe = exe_outputs.get(exe_name)
+                if target_exe is not None:
                     depends.append(target_exe)
                 elif exe_name in imported_executables:
                     cmd[0] = _quote_test_arg(imported_executables[exe_name])
-
-                cmd_str = " ".join(cmd)
 
                 # Determine the directory to cd into (None: ninja's, the source dir)
                 test_cwd: str | None = None
@@ -3801,6 +3794,18 @@ def generate_ninja(
                             test_cwd = to_posix_path(test_wd)
                     except (OSError, RuntimeError, ValueError):
                         test_cwd = to_posix_path(test_wd)
+
+                if target_exe is not None:
+                    if test_cwd == "$builddir" and target_exe.startswith("$builddir/"):
+                        cmd[0] = "./" + target_exe[len("$builddir/") :]
+                    elif test_cwd is None:
+                        # Unescaped, so that Ninja expands $builddir
+                        cmd[0] = target_exe
+                    else:
+                        # Like CMake, the absolute path, as the test runs in
+                        # another directory than Ninja
+                        cmd[0] = _quote_test_arg(_absolute_target_file(target_exe))
+                cmd_str = " ".join(cmd)
 
                 if test_cwd is not None:
                     if test_cwd != "$builddir":
