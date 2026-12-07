@@ -488,6 +488,59 @@ parse_argv(OPT ONE x MULTI a b)
     assert "undefined variable" not in capsys.readouterr().out
 
 
+def test_cmake_parse_arguments_parse_argv_defines_keyword_without_value() -> None:
+    """With PARSE_ARGV, a one-value keyword that is given is defined, also
+    without a value (CMP0174). It's still listed as missing its value."""
+    from cja.parser import parse
+
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    process_commands(
+        parse(
+            r"""
+macro(report prefix)
+  foreach(name ONE TWO KEYWORDS_MISSING_VALUES)
+    if(DEFINED ARG_${name})
+      set(${prefix}_${name} "[${ARG_${name}}]" PARENT_SCOPE)
+    endif()
+  endforeach()
+endmacro()
+function(parse_argv prefix)
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "OPT" "ONE;TWO" "MULTI")
+  report(${prefix})
+endfunction()
+parse_argv(AT_END ONE)
+parse_argv(BEFORE_KEYWORD ONE TWO y)
+parse_argv(BEFORE_OPTION ONE OPT)
+parse_argv(VALUE_BEFORE ONE x ONE)
+parse_argv(VALUE_AFTER ONE ONE x)
+function(classic prefix)
+  cmake_parse_arguments(ARG "OPT" "ONE;TWO" "MULTI" ${ARGN})
+  report(${prefix})
+endfunction()
+classic(CLASSIC ONE TWO y)
+"""
+        ),
+        ctx,
+        strict=True,
+    )
+
+    assert ctx.variables["AT_END_ONE"] == "[]"
+    assert "AT_END_TWO" not in ctx.variables
+    assert ctx.variables["AT_END_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+    assert ctx.variables["BEFORE_KEYWORD_ONE"] == "[]"
+    assert ctx.variables["BEFORE_KEYWORD_TWO"] == "[y]"
+    assert ctx.variables["BEFORE_KEYWORD_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+    assert ctx.variables["BEFORE_OPTION_ONE"] == "[]"
+    # A value that it's given another time is kept.
+    assert ctx.variables["VALUE_BEFORE_ONE"] == "[x]"
+    assert ctx.variables["VALUE_BEFORE_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+    assert ctx.variables["VALUE_AFTER_ONE"] == "[x]"
+    # Not without PARSE_ARGV
+    assert "CLASSIC_ONE" not in ctx.variables
+    assert ctx.variables["CLASSIC_TWO"] == "[y]"
+    assert ctx.variables["CLASSIC_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+
+
 def test_cmake_parse_arguments_missing_options_list() -> None:
     """Test cmake_parse_arguments with omitted options list (CPM.cmake style)."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))

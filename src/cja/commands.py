@@ -2859,6 +2859,11 @@ def handle_cmake_parse_arguments(
         if token in one_value:
             if i + 1 >= len(values) or values[i + 1] in keyword_set:
                 missing.append(token)
+                # CMP0174 NEW: with PARSE_ARGV, a keyword that is given is
+                # defined, also without a value.
+                name = f"{prefix}_{token}"
+                if parse_argv and ctx.variables[name] == UNDEFINED_VAR_SENTINEL:
+                    ctx.variables[name] = ""
                 i += 1
             else:
                 ctx.variables[f"{prefix}_{token}"] = values[i + 1]
