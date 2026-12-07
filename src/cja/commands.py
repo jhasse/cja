@@ -3267,10 +3267,13 @@ def handle_string(
                     out_var = args[3]
                     inputs = args[4:]
                     full_input = "".join(inputs)
-                    matches = [
-                        m.group(0)
-                        for m in re.finditer(cmake_regex_to_python(pattern), full_input)
-                    ]
+                    # Like in CMake, the match variables are those of the last
+                    # match, or cleared without one.
+                    store_regex_match(ctx.variables, None)
+                    matches: list[str] = []
+                    for m in re.finditer(cmake_regex_to_python(pattern), full_input):
+                        store_regex_match(ctx.variables, m)
+                        matches.append(m.group(0))
                     ctx.variables[out_var] = ";".join(matches)
             elif regex_sub == "REPLACE" and len(args) >= 6:
                 # string(REGEX REPLACE <regex> <replace_string> <out_var> <input> [<input>...])
@@ -3283,9 +3286,13 @@ def handle_string(
                 # CMake uses \1, \2 etc for backreferences, Python uses \1, \2
                 # but also supports \g<1> which is safer.
                 # Actually CMake's REGEX REPLACE is a bit different.
-                ctx.variables[out_var] = re.sub(
-                    cmake_regex_to_python(pattern), replace_str, full_input
-                )
+                regex = cmake_regex_to_python(pattern)
+                # Like in CMake, the match variables are those of the last
+                # match, or cleared without one.
+                store_regex_match(ctx.variables, None)
+                for m in re.finditer(regex, full_input):
+                    store_regex_match(ctx.variables, m)
+                ctx.variables[out_var] = re.sub(regex, replace_str, full_input)
 
     elif subcommand == "SUBSTRING":
         # string(SUBSTRING <string> <begin> <length> <out_var>)

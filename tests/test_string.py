@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from cja.generator import BuildContext, process_commands
 from cja.parser import Command
 
@@ -94,6 +96,50 @@ def test_string_regex_match_without_match_or_previous_match() -> None:
     assert ctx.variables["OUT"] == ""
     assert "CMAKE_MATCH_COUNT" not in ctx.variables
     assert "CMAKE_MATCH_0" not in ctx.variables
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        (["MATCHALL", "([a-z])([0-9])?"], "a1;b2;c"),
+        (["REPLACE", "([a-z])([0-9])?", r"<\1>"], "<a><b><c>"),
+    ],
+)
+def test_string_regex_sets_match_variables_of_the_last_match(
+    mode: list[str], expected: str
+) -> None:
+    """Like in CMake, string(REGEX MATCHALL) and string(REGEX REPLACE) set
+    the match variables for the last match, and empty the ones before."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(
+            name="string",
+            args=["REGEX", "MATCH", "a([0-9])b([0-9])", "_", "a1b2"],
+            line=1,
+        ),
+        Command(name="string", args=["REGEX", *mode, "OUT", "a1b", "2c"], line=2),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["OUT"] == expected
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "1"
+    assert ctx.variables["CMAKE_MATCH_0"] == "c"
+    assert ctx.variables["CMAKE_MATCH_1"] == "c"
+    assert ctx.variables["CMAKE_MATCH_2"] == ""
+
+
+@pytest.mark.parametrize("mode", [["MATCHALL", "nomatch"], ["REPLACE", "nomatch", "x"]])
+def test_string_regex_without_match_clears_match_variables(mode: list[str]) -> None:
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(name="string", args=["REGEX", "MATCH", "(a)", "_", "a"], line=1),
+        Command(name="string", args=["REGEX", *mode, "OUT", "abc"], line=2),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "0"
+    assert ctx.variables["CMAKE_MATCH_0"] == ""
+    assert ctx.variables["CMAKE_MATCH_1"] == ""
 
 
 def test_string_make_c_identifier() -> None:
