@@ -11,12 +11,14 @@ _comp_cmd_cja__build_dirs()
 }
 
 # Targets worth building by name: phony targets, libraries, executables and
-# custom commands, but not object files and other intermediate outputs
+# custom commands, but not object files and other intermediate outputs, nor
+# what cja keeps in CMakeFiles/ for itself
 _comp_cmd_cja__targets()
 {
     local line
     [[ -f $1 ]] || return
     ninja -f "$1" -t targets all 2>/dev/null | while IFS= read -r line; do
+        [[ ${line%: *} == */CMakeFiles/* ]] && continue
         case ${line##*: } in
             phony | ar | link | link_cxx | solink | solink_cxx | custom_command)
                 printf '%s\n' "${line%: *}"

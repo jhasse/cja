@@ -99,3 +99,28 @@ def test_build_targets(tmp_path: Path) -> None:
         "out/libmath.a",
     ]
     assert complete("cja build --release ", tmp_path) == []
+
+
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is not installed")
+def test_build_targets_without_internal_nodes(tmp_path: Path) -> None:
+    """What cja keeps in CMakeFiles/ for itself isn't offered, e.g. the nodes
+    that objects are compiled after."""
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.10)\n"
+        "project(internal C)\n"
+        "add_custom_command(OUTPUT gen.h COMMAND ${CMAKE_COMMAND} -E touch gen.h)\n"
+        "add_executable(app main.c gen.h)\n"
+        "add_custom_command(TARGET app POST_BUILD COMMAND ${CMAKE_COMMAND} -E echo done)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+    configure(tmp_path, "build", quiet=True)
+
+    ninja = (tmp_path / "build.ninja").read_text()
+    assert "CMakeFiles/app.order" in ninja
+    assert "CMakeFiles/app.post_build" in ninja
+    assert [
+        target for target in complete("cja build ", tmp_path) if "CMakeFiles" in target
+    ] == []
+    assert "build/app" in [
+        target.removesuffix(".exe") for target in complete("cja build ", tmp_path)
+    ]
