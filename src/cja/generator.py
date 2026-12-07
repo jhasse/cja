@@ -2410,6 +2410,57 @@ def generate_ninja(
                     deps.append(resolved)
             return deps
 
+        order_nodes: dict[str, str | None] = {}
+
+        def _order_node(target: Library | Executable) -> str | None:
+            """The phony node that the sources of a target are compiled after,
+            if there's anything to wait for.
+
+            That's the targets it depends on and its generated sources, and
+            the same of the libraries it links: their generated headers may be
+            included by its sources. Like CMake's
+            cmake_object_order_depends_target_<name>, the node stands for all
+            of that so that it isn't listed for every object.
+            """
+            if target.name in order_nodes:
+                return order_nodes[target.name]
+            # A cycle of libraries is broken where it gets back to this one.
+            order_nodes[target.name] = None
+            sources = [
+                source
+                for source in _sources_with_interface_sources(
+                    target.sources,
+                    expand_link_libraries(target.name, target.link_libraries),
+                )
+                if target_objects_target(source) is None
+            ]
+            inputs = list(
+                dict.fromkeys(
+                    [
+                        *_target_order_only(target.dependencies),
+                        *_generated_source_deps(target, sources),
+                    ]
+                )
+            )
+            linked = list(target.link_libraries)
+            if isinstance(target, Library):
+                linked += target.public_link_libraries
+            for name in link_items(target.name, linked):
+                library = ctx.get_library(name)
+                if library is None:
+                    continue
+                node = _order_node(library)
+                if node is not None and node not in inputs:
+                    inputs.append(node)
+            if not inputs:
+                return None
+            node = f"$builddir/CMakeFiles/{target.name}.order"
+            register_output(node, target.defined_file, target.defined_line)
+            n.build([node], "phony", order_only=inputs)
+            n.newline()
+            order_nodes[target.name] = node
+            return node
+
         def _language_compile_flags(
             target_name: str,
             base_flags: list[str],
@@ -2693,10 +2744,8 @@ def generate_ninja(
             c_clang_tidy = lib.properties.get("C_CLANG_TIDY")
 
             lib_dep_order_only = _target_order_only(lib.dependencies)
-            lib_generated_deps = _generated_source_deps(lib, lib_sources)
-            lib_order_only = list(
-                dict.fromkeys([*lib_dep_order_only, *lib_generated_deps])
-            )
+            lib_order_node = _order_node(lib)
+            lib_order_only = [lib_order_node] if lib_order_node else []
             lib_pch = _emit_pch(
                 lib,
                 target_dir,
@@ -3038,11 +3087,8 @@ def generate_ninja(
             cxx_clang_tidy = exe.properties.get("CXX_CLANG_TIDY")
             c_clang_tidy = exe.properties.get("C_CLANG_TIDY")
 
-            exe_dep_order_only = _target_order_only(exe.dependencies)
-            exe_generated_deps = _generated_source_deps(exe, exe_sources)
-            exe_order_only = list(
-                dict.fromkeys([*exe_dep_order_only, *exe_generated_deps])
-            )
+            exe_order_node = _order_node(exe)
+            exe_order_only = [exe_order_node] if exe_order_node else []
             exe_pch = _emit_pch(
                 exe,
                 target_dir,
