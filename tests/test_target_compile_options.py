@@ -125,6 +125,95 @@ def test_target_compile_options_compile_language(tmp_path: Path) -> None:
     assert "-fno-strict-aliasing" not in asm_block
 
 
+def _compile_flags_of(ninja_path: Path, source: str) -> list[str]:
+    """The cflags that a source file is compiled with."""
+    lines = re.sub(r"\$\n\s*", "", ninja_path.read_text()).splitlines()
+    idx = next(i for i, line in enumerate(lines) if line.endswith(f" {source}"))
+    return lines[idx + 1].removeprefix("  cflags = ").split()
+
+
+def test_compile_options_negated_conditions(tmp_path: Path) -> None:
+    """A negated condition about the platform, the compiler or the
+    configuration only holds if that isn't the one built for, whether the
+    option is from the target, its directory or a library it links."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.variables["CMAKE_SYSTEM_NAME"] = "Linux"
+    ctx.variables["CMAKE_C_COMPILER_ID"] = "Clang"
+    ctx.variables["CMAKE_BUILD_TYPE"] = "Debug"
+    commands = parse(
+        "add_compile_options(\n"
+        "  $<$<NOT:$<PLATFORM_ID:Linux>>:-DDIR_NOT_LINUX>\n"
+        "  $<$<NOT:$<PLATFORM_ID:Windows>>:-DDIR_NOT_WINDOWS>)\n"
+        "add_library(mylib lib.c)\n"
+        "target_compile_options(mylib PUBLIC\n"
+        "  $<$<NOT:$<C_COMPILER_ID:Clang>>:-DLIB_NOT_CLANG>\n"
+        "  $<$<NOT:$<C_COMPILER_ID:MSVC>>:-DLIB_NOT_MSVC>)\n"
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE mylib)\n"
+        "target_compile_options(app PRIVATE\n"
+        "  $<$<NOT:$<CONFIG:Debug>>:-DAPP_NOT_DEBUG>\n"
+        "  $<$<NOT:$<CONFIG:Release>>:-DAPP_NOT_RELEASE>)\n"
+    )
+    process_commands(commands, ctx, strict=True)
+
+    ninja_path = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_path, "build")
+
+    definitions = [
+        flag for flag in _compile_flags_of(ninja_path, "main.c") if flag.startswith("-D")
+    ]
+    assert definitions == ["-DDIR_NOT_WINDOWS", "-DAPP_NOT_RELEASE", "-DLIB_NOT_MSVC"]
+    definitions = [
+        flag for flag in _compile_flags_of(ninja_path, "lib.c") if flag.startswith("-D")
+    ]
+    assert definitions == ["-DDIR_NOT_WINDOWS", "-DLIB_NOT_MSVC"]
+
+
+def test_target_compile_options_negated_compile_language(tmp_path: Path) -> None:
+    """A negated $<COMPILE_LANGUAGE:...> holds for the other languages only."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    commands = parse(
+        "add_library(mylib main.cpp helper.c)\n"
+        "target_compile_options(mylib PRIVATE\n"
+        "  $<$<NOT:$<COMPILE_LANGUAGE:C>>:-DNOT_C>\n"
+        "  $<$<NOT:$<STREQUAL:$<COMPILE_LANGUAGE>,CXX>>:-DNOT_CXX>)\n"
+    )
+    process_commands(commands, ctx, strict=True)
+
+    ninja_path = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_path, "build")
+
+    cpp_flags = _compile_flags_of(ninja_path, "main.cpp")
+    assert "-DNOT_C" in cpp_flags
+    assert "-DNOT_CXX" not in cpp_flags
+    c_flags = _compile_flags_of(ninja_path, "helper.c")
+    assert "-DNOT_CXX" in c_flags
+    assert "-DNOT_C" not in c_flags
+
+
+def test_target_compile_options_conditions_keep_their_order(tmp_path: Path) -> None:
+    """An option that depends on the configuration or the compiler stays
+    where it is among the other options."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.variables["CMAKE_C_COMPILER_ID"] = "GNU"
+    ctx.variables["CMAKE_BUILD_TYPE"] = "Debug"
+    commands = parse(
+        "add_library(mylib lib.c)\n"
+        "target_compile_options(mylib PRIVATE\n"
+        "  $<$<CONFIG:Debug>:-Wall> -Wno-unused\n"
+        "  $<$<C_COMPILER_ID:GNU>:-Wextra> -Wno-sign-compare)\n"
+    )
+    process_commands(commands, ctx, strict=True)
+
+    ninja_path = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_path, "build")
+
+    warnings = [
+        flag for flag in _compile_flags_of(ninja_path, "lib.c") if flag.startswith("-W")
+    ]
+    assert warnings == ["-Wall", "-Wno-unused", "-Wextra", "-Wno-sign-compare"]
+
+
 def test_target_compile_options_lists(tmp_path: Path) -> None:
     """An option that is a list, or evaluates to one, is several flags."""
     from cja.generator import configure

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from cja.utils import (
+    CompileLanguageNeeded,
     archive_filename_from_url,
     extract_archive,
     ipo_flag,
@@ -176,6 +177,29 @@ def test_strip_generator_expressions_platform_id_unknown() -> None:
     assert strip_generator_expressions("$<PLATFORM_ID>") == ""
     assert strip_generator_expressions("$<PLATFORM_ID:Linux>") == "0"
     assert strip_generator_expressions("$<$<PLATFORM_ID:Linux>:-pthread>") == ""
+
+
+def test_strip_generator_expressions_require_compile_language() -> None:
+    """With require_compile_language, what depends on the language being
+    compiled raises CompileLanguageNeeded while that isn't known."""
+    for value in (
+        "$<COMPILE_LANGUAGE>",
+        "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>",
+        "$<$<NOT:$<COMPILE_LANGUAGE:C,ASM>>:-fno-rtti>",
+    ):
+        with pytest.raises(CompileLanguageNeeded):
+            strip_generator_expressions(value, require_compile_language=True)
+
+    def evaluate(value: str, language: str | None = None) -> str:
+        return strip_generator_expressions(
+            value, compile_language=language, require_compile_language=True
+        )
+
+    assert evaluate("$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>", "CXX") == "-fno-rtti"
+    assert evaluate("$<$<NOT:$<COMPILE_LANGUAGE:C,ASM>>:-fno-rtti>", "C") == ""
+    # Not if it isn't evaluated, or if nothing depends on the language
+    assert evaluate("$<$<BOOL:OFF>:$<COMPILE_LANGUAGE>>") == ""
+    assert evaluate("$<$<BOOL:ON>:-Wall>") == "-Wall"
 
 
 def test_strip_generator_expressions_link_library() -> None:

@@ -27,6 +27,7 @@ from .parser import Command
 from .syntax import Test
 from .targets import Executable, ImportedTarget, Library
 from .utils import (
+    CompileLanguageNeeded,
     default_archiver,
     ipo_flag,
     is_truthy,
@@ -817,11 +818,15 @@ def _evaluate_for_target(
     target_name: str,
     variables: dict[str, str] | None = None,
     compile_language: str | None = None,
+    require_compile_language: bool = False,
 ) -> str:
     """Evaluate the generator expressions in something that a target is built with.
 
     ``target_name`` is that target, which ``$<TARGET_PROPERTY:prop>`` is about:
     for a usage requirement it's the target using it, not the one it's from.
+
+    Without a ``compile_language``, ``require_compile_language`` raises
+    CompileLanguageNeeded for what depends on it.
     """
     return strip_generator_expressions(
         value,
@@ -829,6 +834,7 @@ def _evaluate_for_target(
         compile_language=compile_language,
         target_property=ctx.target_property,
         current_target=target_name,
+        require_compile_language=require_compile_language,
     )
 
 
@@ -875,10 +881,15 @@ def _compile_options(
     """The compile options that a target is built with in any language for
     one of its COMPILE_OPTIONS, each with its flags as _option_flags() has them.
 
-    It may be a list. What depends on the language or the configuration is
-    left out here and added by _language_compile_flags().
+    It may be a list. An option that depends on the language is left out
+    here and added by _language_compile_flags().
     """
-    evaluated = _evaluate_for_target(ctx, option, target_name)
+    try:
+        evaluated = _evaluate_for_target(
+            ctx, option, target_name, ctx.variables, require_compile_language=True
+        )
+    except CompileLanguageNeeded:
+        return []
     return [flags for part in evaluated.split(";") if (flags := _option_flags(part))]
 
 

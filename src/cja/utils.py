@@ -511,6 +511,10 @@ class HeadTargetNeeded(Exception):
     """A generator expression is about the target being built, which isn't known."""
 
 
+class CompileLanguageNeeded(Exception):
+    """A generator expression is about the language being compiled, which isn't known."""
+
+
 def strip_generator_expressions(
     value: str,
     variables: dict[str, str] | None = None,
@@ -521,6 +525,7 @@ def strip_generator_expressions(
     target_objects: Callable[[str], str] | None = None,
     current_target: str | None = None,
     require_current_target: bool = False,
+    require_compile_language: bool = False,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -538,7 +543,8 @@ def strip_generator_expressions(
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
     is evaluated against it.  When ``None`` (target-level evaluation without
     a specific source), language-gated expressions evaluate to false so they
-    do not leak into all sources.
+    do not leak into all sources. With ``require_compile_language`` they raise
+    CompileLanguageNeeded instead, for evaluating the expression per language.
     """
     variables = variables or {}
 
@@ -711,9 +717,13 @@ def strip_generator_expressions(
         if content.startswith("UPPER_CASE:"):
             return expand_text(content[len("UPPER_CASE:") :]).upper()
         if content == "COMPILE_LANGUAGE":
+            if compile_language is None and require_compile_language:
+                raise CompileLanguageNeeded
             return compile_language or ""
         if content.startswith("COMPILE_LANGUAGE:"):
             if compile_language is None:
+                if require_compile_language:
+                    raise CompileLanguageNeeded
                 return "0"
             langs = [
                 expand_text(a)
