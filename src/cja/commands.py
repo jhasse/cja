@@ -2845,6 +2845,7 @@ def handle_cmake_parse_arguments(
 
     unparsed: list[str] = []
     missing: list[str] = []
+    multi_values: dict[str, list[str]] = {}
     i = 0
     while i < len(values):
         token = values[i]
@@ -2861,12 +2862,14 @@ def handle_cmake_parse_arguments(
                 i += 2
             continue
         if token in multi_value:
-            collected: list[str] = []
+            # Like in CMake, a keyword that is given again adds to its values.
+            collected = multi_values.setdefault(token, [])
+            count = len(collected)
             i += 1
             while i < len(values) and values[i] not in keyword_set:
                 collected.append(values[i])
                 i += 1
-            if not collected:
+            if len(collected) == count:
                 missing.append(token)
             ctx.variables[f"{prefix}_{token}"] = join(collected)
             continue
