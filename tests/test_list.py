@@ -232,6 +232,39 @@ def test_list_transform_output_variable() -> None:
     assert ctx.variables["MY_LIST"] == "hello;world"  # Original unchanged
 
 
+def test_list_transform_replace_sets_match_variables() -> None:
+    """Like in CMake, list(TRANSFORM REPLACE) sets the match variables for
+    the last match, and leaves them alone without one."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    ctx.variables["MY_LIST"] = "x1;y2;z"
+    commands = [
+        Command(
+            name="string",
+            args=["REGEX", "MATCH", "a([0-9])b([0-9])", "_", "a1b2"],
+            line=1,
+        ),
+        Command(name="list", args=["TRANSFORM", "MY_LIST", "REPLACE", "nomatch", "q"], line=2),
+    ]
+    process_commands(commands, ctx)
+    assert ctx.variables["MY_LIST"] == "x1;y2;z"
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "2"
+    assert ctx.variables["CMAKE_MATCH_0"] == "a1b2"
+
+    commands = [
+        Command(
+            name="list",
+            args=["TRANSFORM", "MY_LIST", "REPLACE", "([a-z])([0-9])?", r"\2\1"],
+            line=1,
+        ),
+    ]
+    process_commands(commands, ctx)
+    assert ctx.variables["MY_LIST"] == "1x;2y;z"
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "1"
+    assert ctx.variables["CMAKE_MATCH_0"] == "z"
+    assert ctx.variables["CMAKE_MATCH_1"] == "z"
+    assert ctx.variables["CMAKE_MATCH_2"] == ""
+
+
 def test_list_transform_prepend() -> None:
     """Test list(TRANSFORM PREPEND) command."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))

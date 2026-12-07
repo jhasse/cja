@@ -2529,6 +2529,11 @@ def handle_list(
                         items = [f"{item}{suffix}" for item in items]
                     else:
                         regex = cmake_regex_to_python(transform_args[0])
+                        # Like in CMake, the match variables are those of the
+                        # last match, if there's one.
+                        for item in items:
+                            for match in re.finditer(regex, item):
+                                store_regex_match(ctx.variables, match)
                         items = [re.sub(regex, transform_args[1], item) for item in items]
                 ctx.variables[out_var] = ";".join(items)
 
