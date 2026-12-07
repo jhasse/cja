@@ -599,6 +599,11 @@ class CompileLanguageNeeded(Exception):
     """A generator expression is about the language being compiled, which isn't known."""
 
 
+class LinkLanguageNeeded(Exception):
+    """A generator expression is about the language that a target is linked
+    as, which isn't known yet: like in CMake, it's evaluated when linking."""
+
+
 class TargetsNeeded(Exception):
     """A generator expression is about a target, e.g. its file or whether it
     exists, which isn't known yet: like in CMake, it's evaluated once all
@@ -656,6 +661,8 @@ def strip_generator_expressions(
     target_file_uses: list[str] | None = None,
     require_targets: bool = False,
     targets: Mapping[str, TargetInfo] | None = None,
+    link_language: str | None = None,
+    require_link_language: bool = False,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -678,6 +685,10 @@ def strip_generator_expressions(
 
     Without ``target_files``, ``target_file_dirs`` and ``targets``, what
     needs them is empty, or with ``require_targets`` it raises TargetsNeeded.
+
+    ``link_language`` is the language that the target is linked as, for
+    ``$<LINK_LANGUAGE:...>``. Without one, that and the like are false, or
+    with ``require_link_language`` they raise LinkLanguageNeeded.
 
     ``compile_language`` is the language being compiled (e.g. ``"C"``,
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
@@ -853,6 +864,19 @@ def strip_generator_expressions(
             language, *ids = (expand_text(arg) for arg in args)
             current = variables.get(f"CMAKE_{language}_COMPILER_ID", "")
             return "1" if compile_language == language and current in ids else "0"
+        if name in ("LINK_LANGUAGE", "LINK_LANG_AND_ID"):
+            if link_language is None and require_link_language:
+                raise LinkLanguageNeeded
+            if not colon:
+                return (link_language or "") if name == "LINK_LANGUAGE" else ""
+            args = [expand_text(arg) for arg in split_top_level(rest, ",")]
+            if link_language is None:
+                return "0"
+            if name == "LINK_LANGUAGE":
+                return "1" if link_language in args else "0"
+            language, *ids = args
+            current = variables.get(f"CMAKE_{language}_COMPILER_ID", "")
+            return "1" if link_language == language and current in ids else "0"
         if name in ("LINK_ONLY", "COMPILE_ONLY", "HOST_LINK", "BUILD_LOCAL_INTERFACE"):
             # cja takes the usage requirements of what's linked and links
             # what's used, also with $<LINK_ONLY:...> and $<COMPILE_ONLY:...>.
@@ -973,6 +997,8 @@ def strip_generator_expressions(
                 target_file_uses=target_file_uses,
                 require_targets=require_targets,
                 targets=targets,
+                link_language=link_language,
+                require_link_language=require_link_language,
             )
         if content.startswith("TARGET_OBJECTS:"):
             if target_objects is None:
@@ -1062,6 +1088,7 @@ def link_option_args(
     target_file_dirs: dict[str, str] | None = None,
     target_files: dict[str, str] | None = None,
     targets: Mapping[str, TargetInfo] | None = None,
+    link_language: str | None = None,
 ) -> list[str]:
     """Turn LINK_OPTIONS entries into link command arguments, like CMake.
 
@@ -1070,8 +1097,8 @@ def link_option_args(
     (except within ``SHELL:`` groups).
 
     ``target_property``, ``current_target``, ``target_file_dirs``,
-    ``target_files`` and ``targets`` are for the generator expressions in
-    them, like for strip_generator_expressions().
+    ``target_files``, ``targets`` and ``link_language`` are for the generator
+    expressions in them, like for strip_generator_expressions().
     """
     args: list[str] = []
     seen: set[str] = set()
@@ -1084,6 +1111,7 @@ def link_option_args(
             target_property=target_property,
             current_target=current_target,
             targets=targets,
+            link_language=link_language,
         )
         for item in evaluated.split(";"):
             linker = item.startswith("LINKER:")

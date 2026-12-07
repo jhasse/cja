@@ -77,3 +77,47 @@ def test_c_program_with_cxx_static_library(tmp_path: Path) -> None:
     configure(tmp_path, "build", quiet=True)
     subprocess.run(["ninja"], cwd=tmp_path, check=True)
     subprocess.run([str(tmp_path / "build" / f"app{EXE_EXT}")], check=True)
+
+
+def test_link_language_generator_expressions(tmp_path: Path) -> None:
+    """$<LINK_LANGUAGE> and $<LINK_LANG_AND_ID:...> are about the language
+    that the target is linked as, in its link options, link libraries and
+    link directories."""
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.18)\n"
+        "project(LinkLanguage C CXX)\n"
+        "add_library(cxx_static STATIC lib.cpp)\n"
+        "add_executable(cxx_app main.c)\n"
+        "target_link_libraries(cxx_app PRIVATE cxx_static)\n"
+        "add_executable(c_app main.c)\n"
+        "foreach(name c_app cxx_app)\n"
+        "  target_link_options(${name} PRIVATE -Wl,--defsym=AS_$<LINK_LANGUAGE>=0\n"
+        "      $<$<LINK_LANG_AND_ID:CXX,${CMAKE_CXX_COMPILER_ID}>:-Wl,--defsym=CXX_ID=0>)\n"
+        "  target_link_libraries(${name} PRIVATE $<$<LINK_LANGUAGE:CXX>:-lcxx_only>)\n"
+        "  target_link_directories(${name} PRIVATE dir_$<LINK_LANGUAGE>)\n"
+        "endforeach()\n"
+    )
+    for name in ("main.c", "lib.cpp"):
+        (tmp_path / name).write_text("int f(void);\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    ninja = re.sub(r"\$\n\s*", "", (tmp_path / "build.ninja").read_text())
+    lines = ninja.splitlines()
+
+    def libs(name: str) -> str:
+        index = next(
+            i for i, line in enumerate(lines) if line.startswith(f"build $builddir/{name}:")
+        )
+        return lines[index + 1].removeprefix("  libs = ")
+
+    c_app = libs(f"c_app{EXE_EXT}")
+    assert "-Wl,--defsym=AS_C=0" in c_app
+    assert "CXX_ID" not in c_app
+    assert "-lcxx_only" not in c_app
+    assert "-Ldir_C" in c_app
+    cxx_app = libs(f"cxx_app{EXE_EXT}")
+    assert "-Wl,--defsym=AS_CXX=0" in cxx_app
+    assert "-Wl,--defsym=CXX_ID=0" in cxx_app
+    assert "-lcxx_only" in cxx_app
+    assert "-Ldir_CXX" in cxx_app

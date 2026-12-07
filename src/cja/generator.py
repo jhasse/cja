@@ -822,6 +822,7 @@ def _evaluate_for_target(
     variables: dict[str, str] | None = None,
     compile_language: str | None = None,
     require_compile_language: bool = False,
+    link_language: str | None = None,
 ) -> str:
     """Evaluate the generator expressions in something that a target is built with.
 
@@ -841,6 +842,7 @@ def _evaluate_for_target(
         current_target=target_name,
         require_compile_language=require_compile_language,
         targets=ctx.target_infos,
+        link_language=link_language,
     )
 
 
@@ -850,6 +852,7 @@ def _evaluate_list_for_target(
     target_name: str,
     compile_language: str | None = None,
     require_compile_language: bool = False,
+    link_language: str | None = None,
 ) -> list[str]:
     """The elements that a usage requirement stands for.
 
@@ -865,6 +868,7 @@ def _evaluate_list_for_target(
         ctx.variables,
         compile_language,
         require_compile_language,
+        link_language,
     )
     return [item for item in evaluated.split(";") if item]
 
@@ -1002,9 +1006,16 @@ def _quote_if_spaced(part: str) -> str:
 
 
 def _dependency_link_options(
-    ctx: BuildContext, target_name: str, own_options: list[str], dependencies: list[str]
+    ctx: BuildContext,
+    target_name: str,
+    own_options: list[str],
+    dependencies: list[str],
+    link_language: str | None = None,
 ) -> list[str]:
-    """A target's link options followed by the INTERFACE ones of its dependencies."""
+    """A target's link options followed by the INTERFACE ones of its dependencies.
+
+    ``link_language`` is the language that the target is linked as.
+    """
     options = list(own_options)
     seen: set[int] = set()
     for name in dependencies:
@@ -1023,6 +1034,7 @@ def _dependency_link_options(
             ctx.target_file_dirs,
             ctx.target_files,
             ctx.target_infos,
+            link_language,
         )
     ]
 
@@ -2182,15 +2194,22 @@ def generate_ninja(
             n.newline()
 
         # Helper to expand link libraries recursively
+        # The languages that targets are linked as, see _link_language()
+        link_languages: dict[str, str] = {}
+
         def link_items(target_name: str, items: list[str]) -> list[str]:
             """The link items of a library as the target linking to it gets them.
 
-            That target is what $<TARGET_PROPERTY:prop> in them is about.
+            That target is what $<TARGET_PROPERTY:prop> and $<LINK_LANGUAGE> in
+            them are about. Like in CMake, $<LINK_LANGUAGE:...> is false while
+            the language is being found.
             """
             return [
                 item
                 for raw in items
-                for item in _evaluate_list_for_target(ctx, raw, target_name)
+                for item in _evaluate_list_for_target(
+                    ctx, raw, target_name, link_language=link_languages.get(target_name)
+                )
             ]
 
         def expand_link_libraries(target_name: str, initial: list[str]) -> list[str]:
@@ -2304,7 +2323,9 @@ def generate_ninja(
                 dict.fromkeys(
                     link_dir
                     for raw in raw_link_directories
-                    for link_dir in _evaluate_list_for_target(ctx, raw, target.name)
+                    for link_dir in _evaluate_list_for_target(
+                        ctx, raw, target.name, link_language=link_languages.get(target.name)
+                    )
                 )
             )
 
@@ -2314,7 +2335,11 @@ def generate_ninja(
                 )
             link_flags.extend(
                 _dependency_link_options(
-                    ctx, target.name, target.link_options, expanded_link_libraries
+                    ctx,
+                    target.name,
+                    target.link_options,
+                    expanded_link_libraries,
+                    link_languages.get(target.name),
                 )
             )
             # Divided like by a shell, so each one is escaped for it again.
@@ -2593,8 +2618,6 @@ def generate_ninja(
                 )
             return languages
 
-        link_languages: dict[str, str] = {}
-
         def _link_language(target: Library | Executable) -> str:
             """C or CXX, which a target is linked as, like CMake does.
 
@@ -2815,6 +2838,11 @@ def generate_ninja(
                     include_flags.insert(0, "-Winvalid-pch")
                 pch[language] = (include_flags, pch_node)
             return pch
+
+        # Before anything is evaluated with $<LINK_LANGUAGE>
+        for target in (*ctx.libraries, *ctx.executables):
+            if not (isinstance(target, Library) and target.is_alias):
+                _link_language(target)
 
         # Generate build statements for libraries
         for lib in ctx.libraries:

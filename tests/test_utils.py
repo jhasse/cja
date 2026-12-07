@@ -509,6 +509,37 @@ def test_strip_generator_expressions_compile_lang_and_id_needs_language() -> Non
         )
 
 
+@pytest.mark.parametrize(
+    ("value", "language", "expected"),
+    [
+        ("$<LINK_LANGUAGE>", "CXX", "CXX"),
+        ("$<LINK_LANGUAGE:CXX>", "CXX", "1"),
+        ("$<LINK_LANGUAGE:C,CXX>", "CXX", "1"),
+        ("$<LINK_LANGUAGE:C>", "CXX", "0"),
+        ("$<LINK_LANG_AND_ID:CXX,GNU,Clang>", "CXX", "1"),
+        ("$<LINK_LANG_AND_ID:C,Clang>", "CXX", "0"),
+        ("$<LINK_LANG_AND_ID:CXX,MSVC>", "CXX", "0"),
+        # Without one, e.g. while the language is being found
+        ("$<LINK_LANGUAGE:CXX>", None, "0"),
+        ("$<LINK_LANGUAGE>", None, ""),
+    ],
+)
+def test_strip_generator_expressions_link_language(
+    value: str, language: str | None, expected: str
+) -> None:
+    variables = {"CMAKE_C_COMPILER_ID": "Clang", "CMAKE_CXX_COMPILER_ID": "Clang"}
+    assert (
+        strip_generator_expressions(value, variables, link_language=language) == expected
+    )
+
+
+def test_strip_generator_expressions_link_language_needed() -> None:
+    from cja.utils import LinkLanguageNeeded
+
+    with pytest.raises(LinkLanguageNeeded):
+        strip_generator_expressions("$<LINK_LANGUAGE:CXX>", require_link_language=True)
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (
