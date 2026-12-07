@@ -1719,7 +1719,19 @@ def generate_ninja(
                     if name in values:
                         values[alias] = values[name]
 
-        _add_executable_aliases(target_file_dirs, target_files)
+        def _add_aliases(*by_target: dict[str, str]) -> None:
+            """Let the aliases of executables and libraries stand for them in
+            what's kept by the name of a target."""
+            _add_executable_aliases(*by_target)
+            for alias in ctx.libraries:
+                library = ctx.get_library(alias.name) if alias.is_alias else None
+                if library is None:
+                    continue
+                for values in by_target:
+                    if library.name in values:
+                        values[alias.name] = values[library.name]
+
+        _add_aliases(target_file_dirs, target_files)
         # Only an executable is run by its name as a COMMAND.
         executable_files = {exe.name: target_files[exe.name] for exe in ctx.executables}
         executable_files.update(imported_executables)
@@ -3410,7 +3422,7 @@ def generate_ninja(
             for name, location in imported_executables.items():
                 target_file_dirs_resolved[name] = target_file_dirs[name]
                 target_files_resolved[name] = location
-            _add_executable_aliases(target_file_dirs_resolved, target_files_resolved)
+            _add_aliases(target_file_dirs_resolved, target_files_resolved)
 
             def _expand_genex_for_test(arg: str) -> str:
                 return strip_generator_expressions(

@@ -152,3 +152,31 @@ def test_link_libraries(tmp_path: Path) -> None:
     archive = f"$builddir/libs/liblib{LIB_EXT}"
     assert archive in _edge(ninja, f"$builddir/app{EXE_EXT}").split(" || ")[0]
     assert archive in _edge(ninja, f"$builddir/user{EXE_EXT}").split(" || ")[0]
+
+
+def test_library_alias(tmp_path: Path) -> None:
+    """An alias of a library stands for its file and directory too: in what
+    targets are built with, in custom commands and their DEPENDS, and in
+    tests."""
+    ninja = _configure(
+        tmp_path,
+        "enable_testing()\n"
+        "add_library(lib STATIC lib.c)\n"
+        "set_target_properties(lib PROPERTIES ARCHIVE_OUTPUT_DIRECTORY libs)\n"
+        "add_library(ns::lib ALIAS lib)\n"
+        "add_custom_command(OUTPUT out.txt\n"
+        "    COMMAND ${CMAKE_COMMAND} -E echo $<TARGET_FILE:ns::lib>\n"
+        "        $<TARGET_FILE_DIR:ns::lib>\n"
+        "    DEPENDS ns::lib VERBATIM)\n"
+        "add_custom_target(out ALL DEPENDS out.txt)\n"
+        "add_executable(app main.c)\n"
+        'target_compile_definitions(app PRIVATE LIB="$<TARGET_FILE:ns::lib>")\n'
+        "add_test(NAME t COMMAND ${CMAKE_COMMAND} -E echo $<TARGET_FILE:ns::lib>)\n",
+    )
+
+    libs = (tmp_path / "build" / "libs").as_posix()
+    archive = f"{libs}/liblib{LIB_EXT}"
+    assert _edge(ninja, "$builddir/out.txt").endswith(f": custom_command $builddir/libs/liblib{LIB_EXT}")
+    assert f"echo {archive} {libs}" in _flags(ninja, "$builddir/out.txt", "cmd")
+    assert f'-DLIB=\\"{archive}\\"' in _flags(ninja, "$builddir/app_main.o", "cflags")
+    assert _flags(ninja, "test_t", "cmd").endswith(f"echo {archive}")
