@@ -51,6 +51,7 @@ from .utils import (
     resolve_cmake_path,
     split_flags,
     split_unquoted_list_args,
+    store_regex_match,
     strip_generator_expressions,
     target_objects_genex,
     target_objects_target,
@@ -3236,15 +3237,6 @@ def handle_string(
 
     subcommand = args[0].upper()
 
-    def reset_cmake_match_vars() -> None:
-        keys = [
-            key
-            for key in ctx.variables
-            if key == "CMAKE_MATCH_COUNT" or re.fullmatch(r"CMAKE_MATCH_\d+", key)
-        ]
-        for key in keys:
-            ctx.variables.pop(key, None)
-
     if subcommand == "REPLACE":
         # string(REPLACE <match_string> <replace_string> <out_var> <input> [<input>...])
         if len(args) >= 5:
@@ -3266,20 +3258,8 @@ def handle_string(
                     inputs = args[4:]
                     full_input = "".join(inputs)
                     match = re.search(cmake_regex_to_python(pattern), full_input)
-                    reset_cmake_match_vars()
-                    if match:
-                        ctx.variables[out_var] = match.group(0)
-                        ctx.variables["CMAKE_MATCH_COUNT"] = str(len(match.groups()))
-                        # Set CMAKE_MATCH_n variables for the current match only.
-                        for j in range(len(match.groups()) + 1):
-                            value = match.group(j)
-                            ctx.variables[f"CMAKE_MATCH_{j}"] = (
-                                value if value is not None else ""
-                            )
-                    else:
-                        ctx.variables[out_var] = ""
-                        ctx.variables["CMAKE_MATCH_COUNT"] = "0"
-                        ctx.variables["CMAKE_MATCH_0"] = ""
+                    store_regex_match(ctx.variables, match)
+                    ctx.variables[out_var] = match.group(0) if match else ""
             elif regex_sub == "MATCHALL":
                 # string(REGEX MATCHALL <regex> <out_var> <input> [<input>...])
                 if len(args) >= 5:

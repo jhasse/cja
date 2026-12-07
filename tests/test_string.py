@@ -47,6 +47,55 @@ def test_string_regex_match_clears_previous_match_vars() -> None:
     assert ctx.variables.get("CMAKE_MATCH_1", "") == ""
 
 
+def test_string_regex_match_count_is_the_last_matched_group() -> None:
+    """Like in CMake, CMAKE_MATCH_COUNT is the number of the last group that
+    matched something, and the groups that didn't aren't set."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    regex = r"^([0-9]+)\.([0-9]+)(\.([0-9]+))?$"
+    commands = [
+        Command(name="string", args=["REGEX", "MATCH", regex, "OUT", "1.3"], line=1),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["OUT"] == "1.3"
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "2"
+    assert ctx.variables["CMAKE_MATCH_2"] == "3"
+    assert "CMAKE_MATCH_3" not in ctx.variables
+    assert "CMAKE_MATCH_4" not in ctx.variables
+
+
+def test_string_regex_match_empties_previous_groups() -> None:
+    """The groups of the match before are emptied, not unset."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(
+            name="string",
+            args=["REGEX", "MATCH", "a([0-9])b([0-9])", "_", "a1b2"],
+            line=1,
+        ),
+        Command(name="string", args=["REGEX", "MATCH", "q([0-9])", "_", "q7"], line=2),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "1"
+    assert ctx.variables["CMAKE_MATCH_0"] == "q7"
+    assert ctx.variables["CMAKE_MATCH_1"] == "7"
+    assert ctx.variables["CMAKE_MATCH_2"] == ""
+
+
+def test_string_regex_match_without_match_or_previous_match() -> None:
+    """Without a match there's only something to clear after another one."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(name="string", args=["REGEX", "MATCH", "(b)", "OUT", "x"], line=1),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["OUT"] == ""
+    assert "CMAKE_MATCH_COUNT" not in ctx.variables
+    assert "CMAKE_MATCH_0" not in ctx.variables
+
+
 def test_string_make_c_identifier() -> None:
     """string(MAKE_C_IDENTIFIER) should convert to a valid C identifier."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))

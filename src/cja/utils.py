@@ -187,6 +187,30 @@ def cmake_regex_to_python(pattern: str) -> str:
     return "".join(result)
 
 
+def store_regex_match(variables: dict[str, str], match: re.Match[str] | None) -> None:
+    """Set CMAKE_MATCH_<n> and CMAKE_MATCH_COUNT like CMake, for a regular
+    expression that was matched or, with None, that didn't match.
+
+    The groups of the previous match are emptied first. Only the groups that
+    matched something are set, and the count is the number of the last one.
+    """
+    previous = variables.get("CMAKE_MATCH_COUNT")
+    if previous is not None and previous != UNDEFINED_VAR_SENTINEL:
+        for idx in range(int(previous) + 1 if previous.isdigit() else 1):
+            name = f"CMAKE_MATCH_{idx}"
+            if variables.get(name, "") not in ("", UNDEFINED_VAR_SENTINEL):
+                variables[name] = ""
+        variables["CMAKE_MATCH_COUNT"] = "0"
+    if match is None:
+        return
+    count = 0
+    for idx in range(len(match.groups()) + 1):
+        if match.group(idx):
+            variables[f"CMAKE_MATCH_{idx}"] = match.group(idx)
+            count = idx
+    variables["CMAKE_MATCH_COUNT"] = str(count)
+
+
 def write_if_changed(path: Path, content: str | bytes) -> None:
     """Write ``content`` to ``path`` unless the file already holds it.
 

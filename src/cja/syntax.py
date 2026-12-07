@@ -15,6 +15,7 @@ from .utils import (
     expand_list,
     is_off,
     is_on,
+    store_regex_match,
 )
 
 # Commands built into CMake (cmake --help-command-list), documented at
@@ -217,29 +218,6 @@ def _parse_number(value: str, whole: bool = False) -> float | None:
     return float.fromhex(match.group()) if hex_number else float(match.group())
 
 
-def _store_regex_match(variables: dict[str, str], match: re.Match[str] | None) -> None:
-    """Set CMAKE_MATCH_<n> and CMAKE_MATCH_COUNT for a regular expression that
-    was matched, like CMake.
-
-    The groups of the previous match are emptied first. Only the groups that
-    matched something are set, and the count is the number of the last one.
-    """
-    previous = variables.get("CMAKE_MATCH_COUNT")
-    if previous is not None and previous != UNDEFINED_VAR_SENTINEL:
-        for idx in range(int(previous) + 1 if previous.isdigit() else 1):
-            if variables.get(f"CMAKE_MATCH_{idx}"):
-                variables[f"CMAKE_MATCH_{idx}"] = ""
-        variables["CMAKE_MATCH_COUNT"] = "0"
-    if match is None:
-        return
-    count = 0
-    for idx in range(len(match.groups()) + 1):
-        if match.group(idx):
-            variables[f"CMAKE_MATCH_{idx}"] = match.group(idx)
-            count = idx
-    variables["CMAKE_MATCH_COUNT"] = str(count)
-
-
 def evaluate_condition(
     args: list[str],
     variables: dict[str, str],
@@ -375,7 +353,7 @@ def evaluate_condition(
                     return left_val in expand_list(items)
                 if op == "MATCHES":
                     match = re.search(cmake_regex_to_python(right_val), left_val)
-                    _store_regex_match(variables, match)
+                    store_regex_match(variables, match)
                     return match is not None
             return False
 
