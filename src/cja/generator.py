@@ -19,6 +19,7 @@ from .build_context import (
     CMAKE_ROOT,
     BuildContext,
     CustomTarget,
+    GeneratedFile,
 )
 from .commands import evaluate_glob, glob_watch_dirs
 from .configurator import process_commands
@@ -1838,6 +1839,50 @@ def generate_ninja(
             for target in (*ctx.executables, *ctx.libraries)
             if target.name in target_files
         }
+
+        def _write_generated_file(generated: GeneratedFile) -> None:
+            """Write the file of a file(GENERATE) call, like CMake does once
+            all targets are known."""
+
+            def evaluate(value: str) -> str:
+                return strip_generator_expressions(
+                    value,
+                    ctx.variables,
+                    target_file_dirs_abs,
+                    target_files_abs,
+                    target_property=ctx.target_property,
+                )
+
+            if generated.condition is not None and not is_truthy(
+                evaluate(generated.condition)
+            ):
+                return
+            output = Path(evaluate(generated.output))
+            if not output.is_absolute():
+                output = generated.binary_dir / output
+            if generated.content is not None:
+                content = generated.content
+            else:
+                source = Path(evaluate(generated.input or ""))
+                if not source.is_absolute():
+                    source = generated.source_dir / source
+                if not source.is_file():
+                    loc = format_origin(generated.defined_file, generated.defined_line)
+                    label = error_label if strict else warning_label
+                    print(
+                        f"{loc}: {label} file(GENERATE) input does not exist: "
+                        f"{to_posix_path(source)}",
+                        file=sys.stderr,
+                    )
+                    if strict:
+                        raise SystemExit(1)
+                    return
+                content = source.read_text()
+            write_if_changed(output, evaluate(content))
+
+        # Before anything looks for the files in the build directory
+        for generated in ctx.generated_files:
+            _write_generated_file(generated)
 
         def _built_target_file(name: str) -> str | None:
             """The ninja node of the file of a target that is built here, by

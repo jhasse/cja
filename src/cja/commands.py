@@ -22,6 +22,7 @@ from .build_context import (
     ConfigureDependGlob,
     CustomTarget,
     DeferredCall,
+    GeneratedFile,
     find_matching_endfunction,
     find_matching_endmacro,
 )
@@ -4431,9 +4432,7 @@ def handle_file(
     elif subcommand == "GENERATE":
         # file(GENERATE OUTPUT <output> [INPUT <input> | CONTENT <content>]
         #   [CONDITION <expr>] [TARGET <target>] [NEWLINE_STYLE ...] ...)
-        # CMake defers this to generation time, but cja evaluates commands
-        # sequentially so by the time we get here any INPUT produced by an
-        # earlier configure_file() already exists on disk.
+        # Like in CMake, the generator writes the file, see GeneratedFile.
         output_path: str | None = None
         input_path: str | None = None
         content_val: str | None = None
@@ -4471,43 +4470,28 @@ def handle_file(
                 sys.exit(1)
             return
 
-        if condition_val is not None:
-            condition_val = strip_generator_expressions(condition_val, ctx.variables)
-            if not is_truthy(condition_val):
-                return
-
-        # Generator expressions in the OUTPUT path (e.g. $<CONFIG>,
-        # $<LOWER_CASE:$<CONFIG>>) must resolve identically to how they are
-        # resolved in include directories so the generated header is found.
-        output_path = strip_generator_expressions(output_path, ctx.variables)
-        if not Path(output_path).is_absolute():
-            current_binary_dir = Path(
-                ctx.variables.get("CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir))
-            )
-            output_path = str(current_binary_dir / output_path)
-
-        if content_val is not None:
-            generated = strip_generator_expressions(content_val, ctx.variables)
-        elif input_path is not None:
-            input_path = strip_generator_expressions(input_path, ctx.variables)
-            src = Path(input_path)
-            if not src.is_absolute():
-                src = ctx.current_source_dir / src
-            if not src.exists():
-                if strict:
-                    ctx.print_error(
-                        f"file(GENERATE) input does not exist: {src}", cmd.line
-                    )
-                    sys.exit(1)
-                return
-            generated = src.read_text()
-        else:
+        if content_val is None and input_path is None:
             if strict:
                 ctx.print_error("file(GENERATE) requires INPUT or CONTENT", cmd.line)
                 sys.exit(1)
             return
 
-        write_if_changed(Path(output_path), generated)
+        ctx.generated_files.append(
+            GeneratedFile(
+                output=output_path,
+                input=input_path if content_val is None else None,
+                content=content_val,
+                condition=condition_val,
+                binary_dir=Path(
+                    ctx.variables.get(
+                        "CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir)
+                    )
+                ),
+                source_dir=ctx.current_source_dir,
+                defined_file=ctx.current_list_file,
+                defined_line=cmd.line,
+            )
+        )
 
     elif subcommand == "DOWNLOAD":
         _handle_file_download(ctx, cmd, args, strict)

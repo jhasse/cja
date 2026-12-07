@@ -544,6 +544,9 @@ def test_file_generate_with_config_genex(tmp_path: Path) -> None:
     generated = (
         build_dir / "include-config-debug" / "build_config" / "SDL_build_config.h"
     )
+    # Like in CMake, it's only written by the generator.
+    assert not generated.exists()
+    generate_ninja(ctx, source_dir / "build.ninja", "build")
     assert generated.read_text() == "#define SDL_CONFIG 1\n"
 
 
@@ -565,8 +568,59 @@ def test_file_generate_content(tmp_path: Path) -> None:
         ),
     ]
     process_commands(commands, ctx)
+    generate_ninja(ctx, source_dir / "build.ninja", "build")
 
     assert (build_dir / "gen" / "out.txt").read_text() == "hello world"
+
+
+def test_file_generate_once_all_targets_are_known(tmp_path: Path) -> None:
+    """Like in CMake, the generator expressions are evaluated once all targets
+    are known: the file of a target, also one that's added later, and its
+    properties as they are in the end. That's in the content, in an INPUT
+    file and in its path, and in the condition."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(Generate C)\n"
+        "add_subdirectory(sub)\n"
+        "add_executable(tool main.c)\n"
+        "set_target_properties(tool PROPERTIES VERSION 1.2)\n"
+    )
+    (tmp_path / "sub" / "CMakeLists.txt").write_text(
+        "file(GENERATE OUTPUT content.txt\n"
+        "    CONTENT \"$<TARGET_FILE:tool> $<TARGET_PROPERTY:tool,VERSION>\")\n"
+        "file(GENERATE OUTPUT input.txt INPUT $<$<BOOL:1>:in.txt>)\n"
+        "file(GENERATE OUTPUT skipped.txt CONTENT x\n"
+        "    CONDITION $<STREQUAL:$<TARGET_FILE_DIR:tool>,elsewhere>)\n"
+    )
+    (tmp_path / "sub" / "in.txt").write_text("dir=$<TARGET_FILE_DIR:tool>\n")
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    build = (tmp_path / "build").as_posix()
+    exe = ".exe" if os.name == "nt" else ""
+    sub = tmp_path / "build" / "sub"
+    assert (sub / "content.txt").read_text() == f"{build}/tool{exe} 1.2"
+    assert (sub / "input.txt").read_text() == f"dir={build}\n"
+    assert not (sub / "skipped.txt").exists()
+
+
+def test_file_generate_input_does_not_exist(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(Generate NONE)\n"
+        "file(GENERATE OUTPUT out.txt INPUT missing.txt)\n"
+    )
+
+    configure(tmp_path, "build", quiet=True)
+    assert "file(GENERATE) input does not exist" in capsys.readouterr().err
+    assert not (tmp_path / "build" / "out.txt").exists()
+
+    with pytest.raises(SystemExit):
+        configure(tmp_path, "build", strict=True, quiet=True)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="drive letters only exist on Windows")

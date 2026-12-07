@@ -157,6 +157,23 @@ class CustomTarget:
 
 
 @dataclass
+class GeneratedFile:
+    """A file(GENERATE) call. Like in CMake, the generator writes the file once
+    all targets are known, evaluating the generator expressions then."""
+
+    output: str
+    # Exactly one of them is set.
+    input: str | None
+    content: str | None
+    condition: str | None
+    # What a relative OUTPUT and INPUT are relative to
+    binary_dir: Path
+    source_dir: Path
+    defined_file: Path | None = None
+    defined_line: int = 0
+
+
+@dataclass
 class ConfigureDependGlob:
     """A file(GLOB ... CONFIGURE_DEPENDS) call, re-checked at build time."""
 
@@ -218,6 +235,7 @@ class BuildContext:
     custom_commands: list[CustomCommand] = field(
         default_factory=list
     )  # Custom build commands
+    generated_files: list[GeneratedFile] = field(default_factory=list)
     custom_targets: list[CustomTarget] = field(
         default_factory=list
     )  # Custom targets (phony)
