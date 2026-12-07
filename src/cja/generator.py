@@ -1713,6 +1713,10 @@ def generate_ninja(
                         values[alias] = values[name]
 
         _add_executable_aliases(target_file_dirs, target_files)
+        # Only an executable is run by its name as a COMMAND.
+        executable_files = {exe.name: target_files[exe.name] for exe in ctx.executables}
+        executable_files.update(imported_executables)
+        _add_executable_aliases(executable_files)
 
         def _resolve_target_dep(name: str) -> str | None:
             """Resolve a target name to a ninja node for use as an order-only dep."""
@@ -1826,9 +1830,9 @@ def generate_ninja(
                 )
                 for c in command
             ]
-            runs_target = bool(expanded) and expanded[0] in target_files
+            runs_target = bool(expanded) and expanded[0] in executable_files
             if runs_target:
-                expanded[0] = _absolute_target_file(target_files[expanded[0]])
+                expanded[0] = _absolute_target_file(executable_files[expanded[0]])
             parts = []
             for index, arg in enumerate(expanded):
                 if ctx.cja_cmd and arg == ctx.variables.get("CMAKE_COMMAND"):

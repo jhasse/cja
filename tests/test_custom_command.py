@@ -701,6 +701,33 @@ add_custom_command(
     assert "input.txt" in ninja_content
 
 
+def test_add_custom_command_command_named_like_a_library(tmp_path: Path) -> None:
+    """Like in CMake, only the name of an executable stands for its file as a
+    COMMAND: a library that is called like a program isn't run instead of it."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.10)\n"
+        "project(CommandNameTest C)\n"
+        "add_library(echo STATIC lib.c)\n"
+        "add_executable(tool tool.c)\n"
+        "add_custom_command(OUTPUT out.txt\n"
+        "    COMMAND echo hello COMMAND tool out.txt VERBATIM)\n"
+        "add_custom_target(run ALL DEPENDS out.txt COMMAND echo done VERBATIM)\n"
+    )
+    (tmp_path / "lib.c").write_text("int f(void) { return 0; }\n")
+    (tmp_path / "tool.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    ninja = re.sub(r"\$\n\s*", "", (tmp_path / "build.ninja").read_text())
+    commands = [line for line in ninja.splitlines() if line.startswith("  cmd = ")]
+    tool = (tmp_path / "build" / f"tool{EXE_EXT}").as_posix()
+    output_command = next(line for line in commands if "out.txt" in line)
+    assert f"echo hello && {tool} out.txt" in output_command
+    assert any("echo done" in line for line in commands)
+
+
 def test_add_custom_command_depends_on_executable_target(tmp_path: Path) -> None:
     """DEPENDS on an executable target name resolves to the built binary."""
     from cja.generator import configure
