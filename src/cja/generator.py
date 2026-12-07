@@ -29,7 +29,7 @@ from .find_commands import find_library_affixes
 from .ninja_syntax import Writer, escape
 from .parser import Command
 from .syntax import Test
-from .targets import Executable, ImportedTarget, Library
+from .targets import BuildEventCommand, Executable, ImportedTarget, Library
 from .utils import (
     CompileLanguageNeeded,
     TargetInfo,
@@ -2164,6 +2164,112 @@ def generate_ninja(
             )
             for exe in ctx.executables
         }
+        pre_link_byproducts = {
+            target.name: _output_nodes(
+                target.pre_link_byproducts, target.defined_file, target.defined_line
+            )
+            for target in (*ctx.executables, *ctx.libraries)
+            if not (isinstance(target, Library) and target.is_alias)
+        }
+
+        def _build_event_parts(
+            target_name: str,
+            commands: list[BuildEventCommand],
+            used_targets: list[str],
+            changed_directory: bool = False,
+        ) -> list[str]:
+            """The command lines of the build event commands of a target, of
+            add_custom_command(TARGET ...).
+
+            Like in CMake, each command runs in its WORKING_DIRECTORY, which is
+            the binary directory of the target by default. With
+            ``changed_directory``, a command before them changed it already.
+            """
+            parts: list[str] = []
+            directory: str | None = None
+            for command in commands:
+                working_directory = _absolute_target_file(
+                    _expand_genex(command.working_directory)
+                )
+                if working_directory != directory:
+                    directory = working_directory
+                    cd = _cd_command(
+                        directory, None if changed_directory else ctx.source_dir
+                    )
+                    if cd:
+                        parts.append(cd)
+                        changed_directory = True
+                # Like other custom commands, so that shell operators like ">"
+                # work and $<TARGET_FILE:...> is absolute, e.g. for
+                # gtest/doctest_discover_tests() that run the executable in
+                # another WORKING_DIRECTORY.
+                parts.append(
+                    _format_command(
+                        command.command,
+                        verbatim=command.verbatim,
+                        current_target=target_name,
+                        used_targets=used_targets,
+                    )
+                )
+            return parts
+
+        def _build_event_step(
+            target: Library | Executable,
+            kind: str,
+            commands: list[BuildEventCommand],
+            inputs: list[str],
+            byproducts: list[str],
+        ) -> str:
+            """Run the build event commands of a target after its inputs, like
+            add_custom_command(TARGET ...) does. Returns the stamp that ninja
+            keeps for knowing when they ran, CMakeFiles/<target>.<kind>."""
+            nonlocal genex_origin
+            genex_origin = (target.defined_file, target.defined_line)
+            stamp_rel = f"CMakeFiles/{target.name}.{kind}"
+            stamp = f"$builddir/{stamp_rel}"
+            register_output(stamp, target.defined_file, target.defined_line)
+            used_targets: list[str] = []
+            parts = _build_event_parts(target.name, commands, used_targets)
+            # Touch the stamp so ninja skips this step when nothing has changed
+            cmake_cmd_parts = ctx.cja_cmd or [ctx.variables["CMAKE_COMMAND"]]
+            cmake_cmd = " ".join(_quote_ninja_cmd_part(p) for p in cmake_cmd_parts)
+            stamp_path = str(ctx.build_dir.absolute() / stamp_rel)
+            parts.append(f"{cmake_cmd} -E touch {_quote_ninja_cmd_part(stamp_path)}")
+            # Like in CMake, what the commands use of the target itself, e.g.
+            # with $<TARGET_FILE:...>, doesn't make them wait for it.
+            own_nodes = {
+                target_files.get(target.name),
+                *(f"$builddir/CMakeFiles/{target.name}.{k}" for k in ("pre_link", "post_build")),
+            }
+            n.build(
+                [stamp],
+                "custom_command",
+                inputs,
+                order_only=[
+                    node
+                    for node in used_targets
+                    if node not in inputs and node not in own_nodes
+                ]
+                or None,
+                variables={"cmd": _join_command_lines(parts)},
+                implicit_outputs=byproducts or None,
+            )
+            n.newline()
+            return stamp
+
+        def _pre_link_step(target: Library | Executable, inputs: list[str]) -> list[str]:
+            """The stamp of the PRE_BUILD and PRE_LINK commands of a target,
+            which run after its inputs and before it's linked or archived, if
+            it has any. Like in CMake, PRE_BUILD commands are the same as
+            PRE_LINK ones, before them."""
+            commands = [*target.pre_build_commands, *target.pre_link_commands]
+            if not commands:
+                return []
+            return [
+                _build_event_step(
+                    target, "pre_link", commands, inputs, pre_link_byproducts[target.name]
+                )
+            ]
 
         # The outputs of all commands first, so that one can depend on the
         # outputs of one that's added later
@@ -2241,7 +2347,8 @@ def generate_ninja(
 
             ct_dep_order_only = _target_order_only(ct.dependencies)
 
-            if ct.commands:
+            ct_build_events = [*ct.pre_build_commands, *ct.post_build_commands]
+            if ct.commands or ct_build_events:
                 # Custom target with commands: use custom_command rule
                 ct_used_targets: list[str] = []
                 ct_cmd_parts: list[str] = [
@@ -2250,20 +2357,31 @@ def generate_ninja(
                     )
                     for command in ct.commands
                 ]
-                for node in ct_used_targets:
-                    if node not in ct_depends and node not in ct_dep_order_only:
-                        ct_dep_order_only.append(node)
 
-                if ct.working_directory:
+                changed_directory = False
+                if ct.working_directory and ct.commands:
                     ct_wd = _expand_genex(ct.working_directory)
                     cd_cmd = _cd_command(ct_wd, ctx.source_dir)
                     if cd_cmd:
                         ct_cmd_parts.insert(0, cd_cmd)
+                        changed_directory = True
+                # Like in CMake, the commands of add_custom_command(TARGET ...)
+                # run after its own ones, PRE_BUILD ones too.
+                ct_cmd_parts += _build_event_parts(
+                    ct.name, ct_build_events, ct_used_targets, changed_directory
+                )
+                for node in ct_used_targets:
+                    if node not in ct_depends and node not in ct_dep_order_only:
+                        ct_dep_order_only.append(node)
 
                 # Use a stamp file so ninja can track when the target last ran
                 stamp = f"$builddir/{ct.name}.stamp"
                 # After a WORKING_DIRECTORY cd, the relative $builddir is no longer valid
-                touched = _absolute_target_file(stamp) if ct.working_directory else stamp
+                touched = (
+                    _absolute_target_file(stamp)
+                    if changed_directory or ct_build_events
+                    else stamp
+                )
                 ct_cmd_parts.append(f"touch {touched}")
                 n.build(
                     [stamp],
@@ -3256,6 +3374,7 @@ def generate_ninja(
                         lib_name,
                         "ar",
                         objects,
+                        implicit=_pre_link_step(lib, objects) or None,
                         order_only=lib_dep_order_only or None,
                     )
                     n.newline()
@@ -3279,10 +3398,12 @@ def generate_ninja(
                 lib_outputs[lib.name] = lib_outputs[lib.alias_for]
 
         for lib, lib_name, objects, order_only in static_archives:
+            objects = [*objects, *_target_objects(lib)]
             n.build(
                 lib_name,
                 "ar",
-                [*objects, *_target_objects(lib)],
+                objects,
+                implicit=_pre_link_step(lib, objects) or None,
                 order_only=order_only or None,
             )
             n.newline()
@@ -3311,6 +3432,7 @@ def generate_ninja(
                 lib_name,
                 link_rule,
                 [*objects, *lib_link_inputs],
+                implicit=_pre_link_step(lib, [*objects, *lib_link_inputs]) or None,
                 order_only=order_only or None,
                 variables=lib_link_variables or None,
             )
@@ -3671,6 +3793,7 @@ def generate_ninja(
                 exe_name,
                 link_rule,
                 link_inputs,
+                implicit=_pre_link_step(exe, link_inputs) or None,
                 order_only=exe_order_only or None,
                 variables=variables if variables else None,
             )
@@ -3683,58 +3806,13 @@ def generate_ninja(
 
             # Generate POST_BUILD steps
             if exe.post_build_commands:
-                genex_origin = (exe.defined_file, exe.defined_line)
-                stamp_rel = f"CMakeFiles/{exe.name}.post_build"
-                stamp = f"$builddir/{stamp_rel}"
-                stamp_path = str(ctx.build_dir.absolute() / stamp_rel)
-                cmake_cmd_parts = ctx.cja_cmd or [ctx.variables["CMAKE_COMMAND"]]
-                pb_cmd_parts: list[str] = []
-                pb_used_targets: list[str] = []
-                pb_directory: str | None = None
-                pb_changed_directory = False
-                for pb_cmd in exe.post_build_commands:
-                    # Like in CMake, each command runs in its WORKING_DIRECTORY,
-                    # which is the binary directory of the target by default.
-                    pb_working_directory = _absolute_target_file(
-                        _expand_genex(pb_cmd.working_directory)
-                    )
-                    if pb_working_directory != pb_directory:
-                        pb_directory = pb_working_directory
-                        pb_cd = _cd_command(
-                            pb_directory,
-                            None if pb_changed_directory else ctx.source_dir,
-                        )
-                        if pb_cd:
-                            pb_cmd_parts.append(pb_cd)
-                            pb_changed_directory = True
-                    # Like other custom commands, so that shell operators like
-                    # ">" work and $<TARGET_FILE:...> is absolute, e.g. for
-                    # gtest/doctest_discover_tests() that run the executable in
-                    # another WORKING_DIRECTORY.
-                    pb_cmd_parts.append(
-                        _format_command(
-                            pb_cmd.command,
-                            verbatim=pb_cmd.verbatim,
-                            current_target=exe.name,
-                            used_targets=pb_used_targets,
-                        )
-                    )
-                # Touch the stamp so ninja skips this step when nothing has changed
-                cmake_cmd_quoted = " ".join(_quote_ninja_cmd_part(p) for p in cmake_cmd_parts)
-                pb_cmd_parts.append(
-                    f"{cmake_cmd_quoted} -E touch {_quote_ninja_cmd_part(stamp_path)}"
-                )
-                pb_cmd_str = _join_command_lines(pb_cmd_parts)
-                n.build(
-                    [stamp],
-                    "custom_command",
+                stamp = _build_event_step(
+                    exe,
+                    "post_build",
+                    exe.post_build_commands,
                     [exe_name],
-                    order_only=[node for node in pb_used_targets if node != exe_name]
-                    or None,
-                    variables={"cmd": pb_cmd_str},
-                    implicit_outputs=post_build_byproducts[exe.name] or None,
+                    post_build_byproducts[exe.name],
                 )
-                n.newline()
                 if in_all:
                     default_targets.remove(exe_name)
                     default_targets.append(stamp)

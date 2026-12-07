@@ -32,9 +32,9 @@ def configure(tmp_path: Path, source: str, strict: bool = False) -> BuildContext
         (
             (
                 "add_library(lib STATIC a.c)\n"
-                "add_custom_command(TARGET lib PRE_LINK COMMAND echo hi)"
+                "add_custom_command(TARGET lib POST_BUILD COMMAND echo hi)"
             ),
-            "add_custom_command(): PRE_LINK",
+            "add_custom_command(): POST_BUILD",
         ),
         (
             "execute_process(COMMAND echo a OUTPUT_FILE out.txt)",

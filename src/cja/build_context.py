@@ -14,6 +14,7 @@ from .parser import INVALID_ESCAPE_MARKER, LITERAL_BACKSLASH_MARKER, Command
 from .syntax import FetchContentInfo, FunctionDef, MacroDef, SourceFileProperties, Test
 from .targets import (
     TARGET_PROPERTY_FIELDS,
+    BuildEventCommand,
     Executable,
     ImportedTarget,
     InstallTarget,
@@ -155,6 +156,10 @@ class CustomTarget:
     properties: dict[str, str] = field(default_factory=dict)
     # Files that the commands may write, kept like the outputs of a custom command
     byproducts: list[str] = field(default_factory=list)
+    # The commands of add_custom_command(TARGET ... PRE_BUILD|POST_BUILD), which
+    # run after its own ones like in CMake
+    pre_build_commands: list[BuildEventCommand] = field(default_factory=list)
+    post_build_commands: list[BuildEventCommand] = field(default_factory=list)
 
 
 @dataclass

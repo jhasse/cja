@@ -58,6 +58,8 @@ class Library:
     post_build_commands: list[BuildEventCommand] = field(default_factory=list)
     pre_build_commands: list[BuildEventCommand] = field(default_factory=list)
     pre_link_commands: list[BuildEventCommand] = field(default_factory=list)
+    # Files that the PRE_BUILD and PRE_LINK commands may write
+    pre_link_byproducts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -89,6 +91,8 @@ class Executable:
     post_build_byproducts: list[str] = field(default_factory=list)
     pre_build_commands: list[BuildEventCommand] = field(default_factory=list)
     pre_link_commands: list[BuildEventCommand] = field(default_factory=list)
+    # Files that the PRE_BUILD and PRE_LINK commands may write
+    pre_link_byproducts: list[str] = field(default_factory=list)
 
 
 @dataclass

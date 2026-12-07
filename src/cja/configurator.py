@@ -383,6 +383,11 @@ def _build_event_target_error(ctx: BuildContext, name: str) -> str | None:
         return f"TARGET '{name}' is IMPORTED and does not build here."
     if target is None:
         return f"No TARGET '{name}' has been created in this directory."
+    if lib is not None and lib.lib_type in ("INTERFACE", "OBJECT"):
+        return (
+            f'Target "{name}" is an {lib.lib_type} library that may not have'
+            " PRE_BUILD, PRE_LINK, or POST_BUILD commands."
+        )
     if target.source_dir is not None and os.path.normpath(
         target.source_dir
     ) != os.path.normpath(ctx.current_source_dir):
@@ -449,15 +454,19 @@ def _add_custom_command_target(
     acc_target_exe = ctx.get_executable(acc_target_name)
     acc_target_lib = ctx.get_library(acc_target_name)
     acc_target_obj = acc_target_exe or acc_target_lib
-    # Only POST_BUILD steps of executables are generated.
+    acc_custom_target = ctx.get_custom_target(acc_target_name)
+    # The POST_BUILD steps of libraries aren't generated.
+    known_when = acc_when in ("PRE_BUILD", "PRE_LINK", "POST_BUILD")
     if acc_commands and (
-        acc_when != "POST_BUILD"
-        or acc_target_lib is not None
-        or any(ct.name == acc_target_name for ct in ctx.custom_targets)
+        not known_when or (acc_when == "POST_BUILD" and acc_target_lib is not None)
     ):
         acc_unsupported.append(acc_when)
     ctx.check_unsupported_args(cmd, acc_unsupported, strict)
-    if acc_commands and acc_target_obj is not None:
+    if (
+        acc_commands
+        and known_when
+        and (acc_target_obj is not None or acc_custom_target is not None)
+    ):
         working_directory = _custom_command_working_directory(
             ctx, acc_working_directory
         )
@@ -465,14 +474,26 @@ def _add_custom_command_target(
             BuildEventCommand(command, working_directory, acc_verbatim)
             for command in acc_commands
         ]
-        if acc_when == "POST_BUILD":
+        if acc_custom_target is not None:
+            # Like in CMake, PRE_LINK isn't for custom targets: it's ignored.
+            if acc_when == "PRE_BUILD":
+                acc_custom_target.pre_build_commands.extend(build_event_commands)
+            elif acc_when == "POST_BUILD":
+                acc_custom_target.post_build_commands.extend(build_event_commands)
+            if acc_when != "PRE_LINK":
+                acc_custom_target.byproducts.extend(acc_byproducts)
+        elif acc_target_obj is not None and acc_when == "POST_BUILD":
             acc_target_obj.post_build_commands.extend(build_event_commands)
             if acc_target_exe is not None:
                 acc_target_exe.post_build_byproducts.extend(acc_byproducts)
-        elif acc_when == "PRE_BUILD":
-            acc_target_obj.pre_build_commands.extend(build_event_commands)
-        elif acc_when == "PRE_LINK":
-            acc_target_obj.pre_link_commands.extend(build_event_commands)
+        elif acc_target_obj is not None:
+            # On other generators than Visual Studio's, PRE_BUILD is the same
+            # as PRE_LINK in CMake.
+            if acc_when == "PRE_BUILD":
+                acc_target_obj.pre_build_commands.extend(build_event_commands)
+            else:
+                acc_target_obj.pre_link_commands.extend(build_event_commands)
+            acc_target_obj.pre_link_byproducts.extend(acc_byproducts)
 
 
 # The keywords of try_compile()'s signatures.
