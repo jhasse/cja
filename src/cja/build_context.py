@@ -166,6 +166,8 @@ class GeneratedFile:
     input: str | None
     content: str | None
     condition: str | None
+    # What $<TARGET_PROPERTY:prop> and the like are about
+    target: str | None
     # What a relative OUTPUT and INPUT are relative to
     binary_dir: Path
     source_dir: Path

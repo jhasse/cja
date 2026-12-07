@@ -606,6 +606,28 @@ def test_file_generate_once_all_targets_are_known(tmp_path: Path) -> None:
     assert not (sub / "skipped.txt").exists()
 
 
+def test_file_generate_target(tmp_path: Path) -> None:
+    """TARGET is what $<TARGET_PROPERTY:prop> and the like are about, also
+    through an alias."""
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(Generate C)\n"
+        "add_executable(app main.c)\n"
+        "add_executable(ns::app ALIAS app)\n"
+        "set_target_properties(app PROPERTIES MYPROP hello)\n"
+        "file(GENERATE OUTPUT target.txt TARGET app\n"
+        "    CONTENT $<TARGET_PROPERTY:MYPROP>)\n"
+        "file(GENERATE OUTPUT alias.txt TARGET ns::app\n"
+        "    CONTENT $<TARGET_PROPERTY:NAME>)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    assert (tmp_path / "build" / "target.txt").read_text() == "hello"
+    assert (tmp_path / "build" / "alias.txt").read_text() == "app"
+
+
 def test_file_generate_input_does_not_exist(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

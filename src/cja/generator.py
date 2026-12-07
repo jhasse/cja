@@ -1851,6 +1851,7 @@ def generate_ninja(
                     target_file_dirs_abs,
                     target_files_abs,
                     target_property=ctx.target_property,
+                    current_target=generated.target,
                 )
 
             if generated.condition is not None and not is_truthy(

@@ -4437,12 +4437,12 @@ def handle_file(
         input_path: str | None = None
         content_val: str | None = None
         condition_val: str | None = None
+        target_val: str | None = None
         unsupported: list[str] = []
         i = 1
         while i < len(args):
             token = args[i].upper()
             if token in (
-                "TARGET",
                 "NEWLINE_STYLE",
                 "FILE_PERMISSIONS",
                 "USE_SOURCE_PERMISSIONS",
@@ -4459,6 +4459,9 @@ def handle_file(
                 i += 2
             elif token == "CONDITION" and i + 1 < len(args):
                 condition_val = args[i + 1]
+                i += 2
+            elif token == "TARGET" and i + 1 < len(args):
+                target_val = args[i + 1]
                 i += 2
             else:
                 i += 1
@@ -4482,6 +4485,7 @@ def handle_file(
                 input=input_path if content_val is None else None,
                 content=content_val,
                 condition=condition_val,
+                target=target_val,
                 binary_dir=Path(
                     ctx.variables.get(
                         "CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir)

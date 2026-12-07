@@ -69,8 +69,8 @@ def target(name: str) -> Command:
         ),
         (
             [],
-            Command("file", ["GENERATE", "OUTPUT", "o", "CONTENT", "x", "TARGET", "t"]),
-            "TARGET",
+            Command("file", ["GENERATE", "OUTPUT", "o", "CONTENT", "x", "NEWLINE_STYLE", "LF"]),
+            "NEWLINE_STYLE",
         ),
         (
             [],
