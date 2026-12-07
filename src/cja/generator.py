@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import cast
 
@@ -967,14 +968,45 @@ def _compile_definition_flags(
     ]
 
 
+@dataclass
+class _LanguageDependent:
+    """What a target is built with that depends on the language of a source,
+    which _language_compile_flags() evaluates for each of them."""
+
+    definitions: list[str] = field(default_factory=list)
+    include_directories: list[str] = field(default_factory=list)
+    system_include_directories: list[str] = field(default_factory=list)
+
+
+# Stands for the -I flags of language_dependent.include_directories[<index>]
+# among the flags of a target, where they go for each language
+_LANGUAGE_INCLUDE_MARKER = "\0cja-language-include:"
+
+
 def _include_directory_flags(
-    ctx: BuildContext, include_directory: str, target_name: str
+    ctx: BuildContext,
+    include_directory: str,
+    target_name: str,
+    language: str | None = None,
+    language_dependent: _LanguageDependent | None = None,
 ) -> list[str]:
-    """The -I flags for an include directory that a target is built with."""
-    return [
-        _include_flag(d, ctx.source_dir)
-        for d in _evaluate_list_for_target(ctx, include_directory, target_name)
-    ]
+    """The -I flags for an include directory that a target is built with.
+
+    Without the ``language`` of the source being compiled, an include
+    directory that depends on it is added to ``language_dependent`` and
+    stands for its flags, which _language_compile_flags() puts there.
+    """
+    try:
+        directories = _evaluate_list_for_target(
+            ctx, include_directory, target_name, language, language is None
+        )
+    except CompileLanguageNeeded:
+        if language_dependent is None:
+            return []
+        language_dependent.include_directories.append(include_directory)
+        index = len(language_dependent.include_directories) - 1
+        return [f"{_LANGUAGE_INCLUDE_MARKER}{index}"]
+    return [_include_flag(d, ctx.source_dir) for d in directories]
 
 
 def framework_link_flags(lib_path: str) -> list[str] | None:
@@ -1084,6 +1116,8 @@ def _system_include_directories(
     own: list[str],
     dependencies: list[str],
     consumer: dict[str, str],
+    language: str | None = None,
+    language_dependent: _LanguageDependent | None = None,
 ) -> set[str]:
     """Return the include directories that a target gets as system ones.
 
@@ -1093,6 +1127,9 @@ def _system_include_directories(
     _is_system_dependency).  ``consumer`` are the properties of the target
     called ``target_name``.  The ones of imported targets that only carry flags
     are added by _add_imported_cflags().
+
+    Without the ``language`` of the source being compiled, those that depend
+    on it are added to ``language_dependent``, see _include_directory_flags().
     """
     dirs = list(own)
     for name in dependencies:
@@ -1102,12 +1139,17 @@ def _system_include_directories(
             imported = is_truthy(lib.properties.get("IMPORTED", ""))
             if _is_system_dependency(lib.properties, imported, consumer):
                 dirs.extend(lib.public_include_directories)
-    return {
-        inc
-        for d in dirs
-        for inc in _evaluate_list_for_target(ctx, d, target_name)
-        if inc
-    }
+    system_dirs: set[str] = set()
+    for d in dirs:
+        try:
+            system_dirs.update(
+                _evaluate_list_for_target(ctx, d, target_name, language, language is None)
+            )
+        except CompileLanguageNeeded:
+            if language_dependent is not None:
+                language_dependent.system_include_directories.append(d)
+    system_dirs.discard("")
+    return system_dirs
 
 
 def _add_imported_cflags(
@@ -2745,14 +2787,41 @@ def generate_ninja(
             base_flags: list[str],
             raw_options: list[str],
             language: str,
-            raw_definitions: list[str],
+            language_dependent: _LanguageDependent,
         ) -> list[str]:
             """Target compile flags for sources of the given language.
 
-            ``raw_definitions`` are the compile definitions that depend on it.
+            ``language_dependent`` is what else depends on it: the compile
+            definitions, and the include directories, which go where their
+            markers are in ``base_flags``.
             """
-            flags = list(base_flags)
-            for definition in raw_definitions:
+            flags: list[str] = []
+            for flag in base_flags:
+                if flag.startswith(_LANGUAGE_INCLUDE_MARKER):
+                    index = int(flag[len(_LANGUAGE_INCLUDE_MARKER) :])
+                    include_flags = _include_directory_flags(
+                        ctx,
+                        language_dependent.include_directories[index],
+                        target_name,
+                        language,
+                    )
+                    flags.extend(f for f in include_flags if f not in flags)
+                elif not (flag.startswith("-I") and flag in flags):
+                    flags.append(flag)
+            _move_system_includes_last(
+                flags,
+                {
+                    directory
+                    for raw in language_dependent.system_include_directories
+                    for directory in _evaluate_list_for_target(
+                        ctx, raw, target_name, language
+                    )
+                    if directory
+                },
+                ctx.source_dir,
+                implicit_include_dirs,
+            )
+            for definition in language_dependent.definitions:
                 for flag in _compile_definition_flags(
                     ctx, definition, target_name, language
                 ):
@@ -2824,7 +2893,7 @@ def generate_ninja(
             base_flags: list[str],
             raw_options: list[str],
             order_only: list[str],
-            raw_definitions: list[str],
+            language_dependent: _LanguageDependent,
         ) -> dict[str, tuple[list[str], str]]:
             """Write cmake_pch.h/.hxx for a target and emit rules to precompile them.
 
@@ -2871,7 +2940,7 @@ def generate_ninja(
                 pch_node = f"{header_node}.gch"
                 register_output(pch_node, target.defined_file, target.defined_line)
                 pch_flags = _language_compile_flags(
-                    target.name, base_flags, raw_options, language, raw_definitions
+                    target.name, base_flags, raw_options, language, language_dependent
                 )
                 n.build(
                     pch_node,
@@ -2925,15 +2994,15 @@ def generate_ninja(
                 lib_compile_flags.append("-fPIC")
             for option in dir_compile_options:
                 lib_compile_flags.extend(_compile_option_flags(ctx, option, lib.name))
-            # Those that depend on the language are added for each source.
-            lib_definitions_raw: list[str] = []
+            # What depends on the language is added for each source.
+            lib_language_dependent = _LanguageDependent()
             for definition in [
                 *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
                 *lib.compile_definitions,
             ]:
                 lib_compile_flags.extend(
                     _compile_definition_flags(
-                        ctx, definition, lib.name, language_dependent=lib_definitions_raw
+                        ctx, definition, lib.name, language_dependent=lib_language_dependent.definitions
                     )
                 )
             # Raw compile_options are kept for per-source evaluation so that
@@ -2954,7 +3023,9 @@ def generate_ninja(
             lib_compile_flags.extend(target_std_flags(lib.properties, ctx.variables))
             for inc_dir in lib.include_directories:
                 lib_compile_flags.extend(
-                    _include_directory_flags(ctx, inc_dir, lib.name)
+                    _include_directory_flags(
+                        ctx, inc_dir, lib.name, language_dependent=lib_language_dependent
+                    )
                 )
 
             # Propagate flags from dependencies
@@ -2968,6 +3039,7 @@ def generate_ninja(
                 lib.system_include_directories,
                 expanded_lib_link_libraries,
                 lib.properties,
+                language_dependent=lib_language_dependent,
             )
             for dep_name in expanded_lib_link_libraries:
                 dep_lib = ctx.get_library(dep_name)
@@ -2982,7 +3054,12 @@ def generate_ninja(
                         *(
                             flag
                             for inc_dir in dep_lib.public_include_directories
-                            for flag in _include_directory_flags(ctx, inc_dir, lib.name)
+                            for flag in _include_directory_flags(
+                                ctx,
+                                inc_dir,
+                                lib.name,
+                                language_dependent=lib_language_dependent,
+                            )
                         ),
                         *(
                             flag
@@ -2991,7 +3068,7 @@ def generate_ninja(
                                 ctx,
                                 definition,
                                 lib.name,
-                                language_dependent=lib_definitions_raw,
+                                language_dependent=lib_language_dependent.definitions,
                             )
                         ),
                     ]:
@@ -3054,7 +3131,7 @@ def generate_ninja(
                 lib_compile_flags,
                 lib_compile_options_raw,
                 lib_order_only,
-                lib_definitions_raw,
+                lib_language_dependent,
             )
 
             resolved_sources = [_resolve_source(s, lib) for s in compileable_sources]
@@ -3087,7 +3164,7 @@ def generate_ninja(
                     lib_compile_flags,
                     lib_compile_options_raw,
                     source_language,
-                    lib_definitions_raw,
+                    lib_language_dependent,
                 )
                 source_depends = []
 
@@ -3273,15 +3350,15 @@ def generate_ninja(
                 compile_flags.append(runtime_flag)
             for option in dir_compile_options:
                 compile_flags.extend(_compile_option_flags(ctx, option, exe.name))
-            # Those that depend on the language are added for each source.
-            exe_definitions_raw: list[str] = []
+            # What depends on the language is added for each source.
+            exe_language_dependent = _LanguageDependent()
             for definition in [
                 *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
                 *exe.compile_definitions,
             ]:
                 compile_flags.extend(
                     _compile_definition_flags(
-                        ctx, definition, exe.name, language_dependent=exe_definitions_raw
+                        ctx, definition, exe.name, language_dependent=exe_language_dependent.definitions
                     )
                 )
             # Keep raw compile_options so $<COMPILE_LANGUAGE:...> can be
@@ -3300,7 +3377,11 @@ def generate_ninja(
                     compile_flags.append(flag)
             compile_flags.extend(target_std_flags(exe.properties, ctx.variables))
             for inc_dir in exe.include_directories:
-                compile_flags.extend(_include_directory_flags(ctx, inc_dir, exe.name))
+                compile_flags.extend(
+                    _include_directory_flags(
+                        ctx, inc_dir, exe.name, language_dependent=exe_language_dependent
+                    )
+                )
 
             exe_system_dirs = _system_include_directories(
                 ctx,
@@ -3308,6 +3389,7 @@ def generate_ninja(
                 exe.system_include_directories,
                 expanded_compile_libraries,
                 exe.properties,
+                language_dependent=exe_language_dependent,
             )
             for lib_name in expanded_compile_libraries:
                 # Check for public compile features from linked libraries
@@ -3323,7 +3405,7 @@ def generate_ninja(
                     # Check for public include directories from linked libraries
                     for inc_dir in linked_lib.public_include_directories:
                         for inc_flag in _include_directory_flags(
-                            ctx, inc_dir, exe.name
+                            ctx, inc_dir, exe.name, language_dependent=exe_language_dependent
                         ):
                             if inc_flag not in compile_flags:
                                 compile_flags.append(inc_flag)
@@ -3333,7 +3415,7 @@ def generate_ninja(
                             ctx,
                             definition,
                             exe.name,
-                            language_dependent=exe_definitions_raw,
+                            language_dependent=exe_language_dependent.definitions,
                         ):
                             if def_flag not in compile_flags:
                                 compile_flags.append(def_flag)
@@ -3406,7 +3488,7 @@ def generate_ninja(
                 compile_flags,
                 exe_compile_options_raw,
                 exe_order_only,
-                exe_definitions_raw,
+                exe_language_dependent,
             )
 
             resolved_sources = [_resolve_source(s, exe) for s in compileable_sources]
@@ -3439,7 +3521,7 @@ def generate_ninja(
                     compile_flags,
                     exe_compile_options_raw,
                     source_language,
-                    exe_definitions_raw,
+                    exe_language_dependent,
                 )
                 source_depends = []
 

@@ -357,3 +357,47 @@ def test_parse_include_search_list() -> None:
         "/usr/include/c++/14",
         "/usr/include",
     ]
+
+
+def test_include_directories_for_a_language(tmp_path: Path) -> None:
+    """Like in CMake, an include directory that depends on the language is
+    evaluated for each source, where it is among the others: also of a
+    library that's linked, and as a system one."""
+    import re
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(LanguageIncludes C CXX)\n"
+        "add_library(dep INTERFACE)\n"
+        "target_include_directories(dep INTERFACE ${CMAKE_SOURCE_DIR}/dep_plain\n"
+        "    $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/dep_cxx>)\n"
+        "add_executable(app main.c other.cpp)\n"
+        "target_include_directories(app PRIVATE a\n"
+        "    $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/cxx_inc> b\n"
+        "    $<$<COMPILE_LANGUAGE:C>:${CMAKE_SOURCE_DIR}/c_inc>)\n"
+        "target_include_directories(app SYSTEM PRIVATE\n"
+        "    $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/sys_cxx>)\n"
+        "target_link_libraries(app PRIVATE dep)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "other.cpp").write_text("int f() { return 0; }\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    ninja = re.sub(r"\$\n\s*", "", (tmp_path / "build.ninja").read_text())
+    lines = ninja.splitlines()
+
+    def includes(source: str) -> list[str]:
+        index = next(i for i, line in enumerate(lines) if line.endswith(f" {source}"))
+        cflags = lines[index + 1].removeprefix("  cflags = ")
+        return re.findall(r"-I\S+|-isystem \S+", cflags)
+
+    assert includes("main.c") == ["-Ia", "-Ib", "-Ic_inc", "-Idep_plain"]
+    assert includes("other.cpp") == [
+        "-Ia",
+        "-Icxx_inc",
+        "-Ib",
+        "-Idep_plain",
+        "-Idep_cxx",
+        "-isystem sys_cxx",
+    ]
