@@ -38,6 +38,7 @@ from .targets import TARGET_PROPERTY_FIELDS, Executable, ImportedTarget, Library
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
     CompileLanguageNeeded,
+    GeneratorExpressionError,
     HeadTargetNeeded,
     LinkLanguageNeeded,
     TargetsNeeded,
@@ -81,6 +82,12 @@ def _resolve_sources(ctx: BuildContext, source: str) -> list[str]:
     ]
 
 
+def _defer_invalid(message: str) -> None:
+    """Keep what has an invalid generator expression for the generator, which
+    reports it where the target is."""
+    raise GeneratorExpressionError(message)
+
+
 def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
     """Evaluate the generator expressions in a requirement that several
     targets are built with.
@@ -89,7 +96,7 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
     $<TARGET_PROPERTY:prop>, which is about the one being built: it's kept as
     it is then, for the generator to evaluate it for each of them. Also if it
     needs to know all targets or the language being compiled or linked as,
-    which the generator does.
+    which the generator does, or if it's invalid, for it to report it.
     """
     try:
         return strip_generator_expressions(
@@ -100,8 +107,15 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
             require_targets=True,
             require_compile_language=True,
             require_link_language=True,
+            on_error=_defer_invalid,
         )
-    except (HeadTargetNeeded, TargetsNeeded, CompileLanguageNeeded, LinkLanguageNeeded):
+    except (
+        HeadTargetNeeded,
+        TargetsNeeded,
+        CompileLanguageNeeded,
+        LinkLanguageNeeded,
+        GeneratorExpressionError,
+    ):
         return None
 
 
@@ -113,7 +127,7 @@ def _usage_requirement(
     Returns what the target itself gets from it and what the targets using it
     get, see _requirement_of_any_target(). What the target gets is None too
     if it needs to know all targets or the language being compiled or linked
-    as.
+    as, or if it's invalid.
     """
     try:
         own = strip_generator_expressions(
@@ -124,8 +138,14 @@ def _usage_requirement(
             require_targets=True,
             require_compile_language=True,
             require_link_language=True,
+            on_error=_defer_invalid,
         )
-    except (TargetsNeeded, CompileLanguageNeeded, LinkLanguageNeeded):
+    except (
+        TargetsNeeded,
+        CompileLanguageNeeded,
+        LinkLanguageNeeded,
+        GeneratorExpressionError,
+    ):
         return None, None
     return own, _requirement_of_any_target(ctx, value)
 

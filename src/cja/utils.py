@@ -554,6 +554,69 @@ _LINK_LIBRARY_FEATURES = {
     "REEXPORT_FRAMEWORK": "-Wl,-reexport_framework,{}",
 }
 
+# The generator expressions of CMake 4.3, for telling the ones that cja
+# doesn't support from those that don't exist
+_CMAKE_GENEX_NAMES = frozenset(
+    {
+        "AND", "ANGLE-R", "BOOL", "BUILD_INTERFACE", "BUILD_LOCAL_INTERFACE",
+        "C_COMPILER_FRONTEND_VARIANT", "C_COMPILER_ID",
+        "C_COMPILER_LINKER_FRONTEND_VARIANT", "C_COMPILER_LINKER_ID",
+        "C_COMPILER_VERSION", "COMMA", "COMMAND_CONFIG", "COMPILE_FEATURES",
+        "COMPILE_LANG_AND_ID", "COMPILE_LANGUAGE", "COMPILE_ONLY", "CONFIG",
+        "CONFIGURATION", "CUDA_COMPILER_FRONTEND_VARIANT", "CUDA_COMPILER_ID",
+        "CUDA_COMPILER_LINKER_FRONTEND_VARIANT", "CUDA_COMPILER_LINKER_ID",
+        "CUDA_COMPILER_VERSION", "CXX_COMPILER_FRONTEND_VARIANT", "CXX_COMPILER_ID",
+        "CXX_COMPILER_LINKER_FRONTEND_VARIANT", "CXX_COMPILER_LINKER_ID",
+        "CXX_COMPILER_VERSION", "DEVICE_LINK", "EQUAL", "FILE_SET_EXISTS",
+        "FILE_SET_PROPERTY", "FILTER", "GENEX_EVAL", "HIP_COMPILER_FRONTEND_VARIANT",
+        "HIP_COMPILER_ID", "HIP_COMPILER_LINKER_FRONTEND_VARIANT",
+        "HIP_COMPILER_LINKER_ID", "HIP_COMPILER_VERSION", "HOST_LINK", "IF", "IN_LIST",
+        "INSTALL_INTERFACE", "INSTALL_PREFIX", "ISPC_COMPILER_FRONTEND_VARIANT",
+        "ISPC_COMPILER_ID", "ISPC_COMPILER_VERSION", "JOIN", "LINK_GROUP",
+        "LINK_LANG_AND_ID", "LINK_LANGUAGE", "LINK_LIBRARY", "LINK_ONLY", "LIST",
+        "LOWER_CASE", "MAKE_C_IDENTIFIER", "NOT", "OBJC_COMPILER_FRONTEND_VARIANT",
+        "OBJC_COMPILER_ID", "OBJC_COMPILER_LINKER_FRONTEND_VARIANT",
+        "OBJC_COMPILER_LINKER_ID", "OBJC_COMPILER_VERSION",
+        "OBJCXX_COMPILER_FRONTEND_VARIANT", "OBJCXX_COMPILER_ID",
+        "OBJCXX_COMPILER_LINKER_FRONTEND_VARIANT", "OBJCXX_COMPILER_LINKER_ID",
+        "OBJCXX_COMPILER_VERSION", "OR", "OUTPUT_CONFIG", "PATH", "PATH_EQUAL",
+        "PLATFORM_ID", "QUOTE", "REMOVE_DUPLICATES", "SEMICOLON", "SHELL_PATH",
+        "SOURCE_EXISTS", "SOURCE_PROPERTY", "STREQUAL", "STRGREATER",
+        "STRGREATER_EQUAL", "STRING", "STRLESS", "STRLESS_EQUAL",
+        "TARGET_BUNDLE_CONTENT_DIR", "TARGET_BUNDLE_DIR", "TARGET_BUNDLE_DIR_NAME",
+        "TARGET_EXISTS", "TARGET_FILE", "TARGET_FILE_BASE_NAME", "TARGET_FILE_DIR",
+        "TARGET_FILE_NAME", "TARGET_FILE_PREFIX", "TARGET_FILE_SUFFIX",
+        "TARGET_GENEX_EVAL", "TARGET_IMPORT_FILE", "TARGET_IMPORT_FILE_BASE_NAME",
+        "TARGET_IMPORT_FILE_DIR", "TARGET_IMPORT_FILE_NAME",
+        "TARGET_IMPORT_FILE_PREFIX", "TARGET_IMPORT_FILE_SUFFIX",
+        "TARGET_INTERMEDIATE_DIR", "TARGET_LINKER_FILE", "TARGET_LINKER_FILE_BASE_NAME",
+        "TARGET_LINKER_FILE_DIR", "TARGET_LINKER_FILE_NAME",
+        "TARGET_LINKER_FILE_PREFIX", "TARGET_LINKER_FILE_SUFFIX",
+        "TARGET_LINKER_IMPORT_FILE", "TARGET_LINKER_IMPORT_FILE_BASE_NAME",
+        "TARGET_LINKER_IMPORT_FILE_DIR", "TARGET_LINKER_IMPORT_FILE_NAME",
+        "TARGET_LINKER_IMPORT_FILE_PREFIX", "TARGET_LINKER_IMPORT_FILE_SUFFIX",
+        "TARGET_LINKER_LIBRARY_FILE", "TARGET_LINKER_LIBRARY_FILE_BASE_NAME",
+        "TARGET_LINKER_LIBRARY_FILE_DIR", "TARGET_LINKER_LIBRARY_FILE_NAME",
+        "TARGET_LINKER_LIBRARY_FILE_PREFIX", "TARGET_LINKER_LIBRARY_FILE_SUFFIX",
+        "TARGET_NAME", "TARGET_NAME_IF_EXISTS", "TARGET_OBJECTS", "TARGET_PDB_FILE",
+        "TARGET_PDB_FILE_BASE_NAME", "TARGET_PDB_FILE_DIR", "TARGET_PDB_FILE_NAME",
+        "TARGET_POLICY", "TARGET_PROPERTY", "TARGET_RUNTIME_DLL_DIRS",
+        "TARGET_RUNTIME_DLLS", "TARGET_SONAME_FILE", "TARGET_SONAME_FILE_DIR",
+        "TARGET_SONAME_FILE_NAME", "TARGET_SONAME_IMPORT_FILE",
+        "TARGET_SONAME_IMPORT_FILE_DIR", "TARGET_SONAME_IMPORT_FILE_NAME", "UPPER_CASE",
+        "VERSION_EQUAL", "VERSION_GREATER", "VERSION_GREATER_EQUAL", "VERSION_LESS",
+        "VERSION_LESS_EQUAL",
+    }
+)
+
+# Expressions that CMake requires exactly one parameter of: those that take
+# it with its commas aren't among them.
+_ONE_PARAMETER_GENEX = frozenset(
+    {"BOOL", "NOT", "REMOVE_DUPLICATES", "TARGET_EXISTS", "TARGET_NAME_IF_EXISTS"}
+)
+# The same, but a comma is part of the parameter.
+_CONTENT_PARAMETER_GENEX = frozenset({"LOWER_CASE", "UPPER_CASE", "MAKE_C_IDENTIFIER"})
+
 # $<TARGET_<kind>FILE<part>:...>, except $<TARGET_FILE:...> and
 # $<TARGET_FILE_DIR:...>: the kind of file and the part of its path
 _TARGET_ARTIFACT_RE = re.compile(
@@ -599,6 +662,10 @@ class CompileLanguageNeeded(Exception):
     """A generator expression is about the language being compiled, which isn't known."""
 
 
+class GeneratorExpressionError(Exception):
+    """A generator expression is invalid, or cja doesn't support it."""
+
+
 class LinkLanguageNeeded(Exception):
     """A generator expression is about the language that a target is linked
     as, which isn't known yet: like in CMake, it's evaluated when linking."""
@@ -639,7 +706,7 @@ class TargetInfo:
             return True
         if kind in ("LINKER_", "LINKER_LIBRARY_"):
             return self.type == "STATIC_LIBRARY" or (
-                self.type == "SHARED_LIBRARY" and not dll_platform
+                self.type in ("SHARED_LIBRARY", "MODULE_LIBRARY") and not dll_platform
             )
         if kind == "SONAME_":
             return self.type == "SHARED_LIBRARY" and not dll_platform
@@ -663,6 +730,7 @@ def strip_generator_expressions(
     targets: Mapping[str, TargetInfo] | None = None,
     link_language: str | None = None,
     require_link_language: bool = False,
+    on_error: Callable[[str], None] | None = None,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -690,6 +758,10 @@ def strip_generator_expressions(
     ``$<LINK_LANGUAGE:...>``. Without one, that and the like are false, or
     with ``require_link_language`` they raise LinkLanguageNeeded.
 
+    ``on_error`` is told about an expression that's invalid, like CMake
+    rejects it, or that cja doesn't support, with a message about it. Like
+    what CMake rejects, that's empty.
+
     ``compile_language`` is the language being compiled (e.g. ``"C"``,
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
     is evaluated against it.  When ``None`` (target-level evaluation without
@@ -698,6 +770,42 @@ def strip_generator_expressions(
     CompileLanguageNeeded instead, for evaluating the expression per language.
     """
     variables = variables or {}
+    # How many expressions were reported, so that a condition that is empty
+    # because of one isn't reported as well
+    errors = 0
+
+    def fail(message: str) -> str:
+        nonlocal errors
+        errors += 1
+        if on_error is not None:
+            on_error(message)
+        return ""
+
+    def invalid(content: str, message: str) -> str:
+        return fail(f"generator expression $<{content}>: {message}")
+
+    def unsupported(content: str) -> str:
+        return fail(f"generator expression $<{content}> isn't supported")
+
+    def parameters(content: str, count: int) -> list[str] | None:
+        """The parameters of an expression with a number of them, or None
+        after reporting that it has another one."""
+        name, colon, rest = content.partition(":")
+        args = split_top_level(rest, ",") if colon else []
+        if len(args) == count:
+            return args
+        invalid(
+            content,
+            f"$<{name}> expression requires {count} comma separated parameters,"
+            f" but got {len(args)} instead.",
+        )
+        return None
+
+    def zero_or_one(text: str) -> str | None:
+        """What evaluates to 0 or 1, or None if it doesn't (it's reported by
+        the caller unless something in it already was)."""
+        value = expand_text(text)
+        return value if value in ("0", "1") else None
 
     def split_top_level(text: str, sep: str, maxsplit: int = -1) -> list[str]:
         parts: list[str] = []
@@ -737,9 +845,27 @@ def strip_generator_expressions(
             i += 1
         return -1
 
+    def target_without_file(content: str, target_name: str) -> str:
+        """What $<TARGET_FILE:...> and the like are of a target without a
+        file: nothing, after reporting why if all targets are known."""
+        if targets is None:
+            return ""
+        info = targets.get(target_name)
+        if info is None:
+            return invalid(content, f'No target "{target_name}"')
+        if info.type == "UNKNOWN":
+            # The file of an imported library, which cja doesn't know
+            return unsupported(content)
+        return invalid(content, f'Target "{target_name}" is not an executable or library.')
+
     def eval_genex_content(content: str) -> str:
         # The name of the expression, and what follows it
         name, colon, rest = content.partition(":")
+        if (name in _ONE_PARAMETER_GENEX or name in _CONTENT_PARAMETER_GENEX) and (
+            not colon
+            or (name in _ONE_PARAMETER_GENEX and len(split_top_level(rest, ",")) > 1)
+        ):
+            return invalid(content, f"$<{name}> expression requires exactly one parameter.")
         if content.startswith("BUILD_INTERFACE:"):
             return expand_text(content[len("BUILD_INTERFACE:") :])
         if content.startswith("INSTALL_INTERFACE:"):
@@ -765,12 +891,17 @@ def strip_generator_expressions(
         if content.startswith("REMOVE_DUPLICATES:"):
             items = expand_text(content[len("REMOVE_DUPLICATES:") :]).split(";")
             return ";".join(dict.fromkeys(items))
-        if content.startswith("FILTER:"):
-            args = split_top_level(content[len("FILTER:") :], ",")
-            if len(args) != 3:
+        if name == "FILTER":
+            args = parameters(content, 3)
+            if args is None:
                 return ""
             items_text, mode, regex = (expand_text(arg) for arg in args)
-            if mode not in ("INCLUDE", "EXCLUDE") or not items_text:
+            if mode not in ("INCLUDE", "EXCLUDE"):
+                return invalid(
+                    content,
+                    "$<FILTER:...> second parameter must be either INCLUDE or EXCLUDE",
+                )
+            if not items_text:
                 return ""
             pattern = re.compile(cmake_regex_to_python(regex))
             return ";".join(
@@ -781,36 +912,62 @@ def strip_generator_expressions(
         if content.startswith("SHELL_PATH:"):
             # Each of the paths of a list, joined like in PATH
             paths = expand_text(content[len("SHELL_PATH:") :]).split(";")
+            for path in paths:
+                if not is_cmake_absolute_path(path):
+                    return invalid(content, f'"{path}" is not an absolute path.')
             if platform.system() == "Windows":
                 return ";".join(path.replace("/", "\\") for path in paths)
             return ":".join(paths)
-        if content.startswith("JOIN:"):
+        if name == "JOIN":
             # $<JOIN:list,glue>: everything after the first comma is the glue
-            args = split_top_level(content[len("JOIN:") :], ",", maxsplit=1)
+            args = split_top_level(rest, ",", maxsplit=1) if colon else []
             if len(args) != 2:
-                return ""
+                return invalid(
+                    content,
+                    "$<JOIN> expression requires 2 comma separated parameters,"
+                    f" but got {len(args)} instead.",
+                )
             items = [item for item in expand_text(args[0]).split(";") if item]
             return expand_text(args[1]).join(items)
         if content.startswith("BOOL:"):
             arg = expand_text(content[len("BOOL:") :])
             return "1" if is_truthy(arg) else "0"
-        if content.startswith("NOT:"):
-            arg = expand_text(content[len("NOT:") :])
-            return "0" if is_truthy(arg) else "1"
-        if content.startswith("AND:"):
-            args = split_top_level(content[len("AND:") :], ",")
-            return "1" if all(is_truthy(expand_text(a)) for a in args) else "0"
-        if content.startswith("OR:"):
-            args = split_top_level(content[len("OR:") :], ",")
-            return "1" if any(is_truthy(expand_text(a)) for a in args) else "0"
-        if content.startswith("STREQUAL:"):
-            args = split_top_level(content[len("STREQUAL:") :], ",", maxsplit=1)
-            if len(args) == 2:
-                return "1" if expand_text(args[0]) == expand_text(args[1]) else "0"
-            return "0"
-        if colon and name in _GENEX_COMPARISONS:
-            args = split_top_level(rest, ",")
-            if len(args) != 2:
+        if name == "NOT":
+            before = errors
+            value = zero_or_one(rest)
+            if value is None:
+                if errors == before:
+                    invalid(
+                        content,
+                        "$<NOT> parameter must resolve to exactly one '0' or '1' value.",
+                    )
+                return ""
+            return "0" if value == "1" else "1"
+        if name in ("AND", "OR") and colon:
+            # Like in CMake, the first parameter that decides is the last one
+            # that's evaluated.
+            decisive = "0" if name == "AND" else "1"
+            for arg in split_top_level(rest, ","):
+                before = errors
+                value = zero_or_one(arg)
+                if value is None:
+                    if errors == before:
+                        invalid(
+                            content,
+                            f"Parameters to $<{name}> must resolve to either '0' or '1'.",
+                        )
+                    return ""
+                if value == decisive:
+                    return decisive
+            return "1" if name == "AND" else "0"
+        if name == "STREQUAL":
+            args = parameters(content, 2)
+            if args is None:
+                return ""
+            return "1" if expand_text(args[0]) == expand_text(args[1]) else "0"
+        if name in _GENEX_COMPARISONS:
+            args = parameters(content, 2)
+            if args is None:
                 return ""
             left, right = (expand_text(arg) for arg in args)
             kind, accepts = _GENEX_COMPARISONS[name]
@@ -820,13 +977,17 @@ def strip_generator_expressions(
                 order = (left > right) - (left < right)
             else:
                 numbers = _parse_genex_integer(left), _parse_genex_integer(right)
-                if numbers[0] is None or numbers[1] is None:
-                    return ""
+                for number, text in zip(numbers, (left, right), strict=True):
+                    if number is None:
+                        return invalid(
+                            content, f"$<EQUAL> parameter {text} is not a valid integer."
+                        )
+                assert numbers[0] is not None and numbers[1] is not None
                 order = (numbers[0] > numbers[1]) - (numbers[0] < numbers[1])
             return "1" if order in accepts else "0"
-        if content.startswith("IN_LIST:"):
-            args = split_top_level(content[len("IN_LIST:") :], ",")
-            if len(args) != 2:
+        if name == "IN_LIST":
+            args = parameters(content, 2)
+            if args is None:
                 return ""
             # Like in CMake, the list may have empty elements, but a list
             # isn't an element of another one.
@@ -856,7 +1017,10 @@ def strip_generator_expressions(
             # $<COMPILE_LANG_AND_ID:language,compiler_ids...>
             args = split_top_level(rest, ",")
             if len(args) < 2:
-                return ""
+                return invalid(
+                    content,
+                    "$<COMPILE_LANG_AND_ID> expression requires at least two parameters.",
+                )
             if compile_language is None:
                 if require_compile_language:
                     raise CompileLanguageNeeded
@@ -905,7 +1069,7 @@ def strip_generator_expressions(
                 raise TargetsNeeded
             if target_file_dirs and target_name in target_file_dirs:
                 return target_file_dirs[target_name]
-            return ""
+            return target_without_file(content, target_name)
         if content.startswith("TARGET_FILE:"):
             target_name = expand_text(content[len("TARGET_FILE:") :])
             if target_files is None and require_targets:
@@ -914,9 +1078,17 @@ def strip_generator_expressions(
                 if target_file_uses is not None and target_name not in target_file_uses:
                     target_file_uses.append(target_name)
                 return target_files[target_name]
-            return ""
+            return target_without_file(content, target_name)
         if content.startswith("TARGET_PROPERTY:"):
             prop_args = split_top_level(content[len("TARGET_PROPERTY:") :], ",")
+            if len(prop_args) > 2:
+                return invalid(
+                    content, "$<TARGET_PROPERTY:...> expression requires one or two parameters"
+                )
+            if len(prop_args) == 2 and targets is not None:
+                target_name = expand_text(prop_args[0])
+                if target_name not in targets:
+                    return invalid(content, f'Target "{target_name}" not found.')
             if len(prop_args) == 1:
                 if current_target is None:
                     if require_current_target:
@@ -931,6 +1103,11 @@ def strip_generator_expressions(
             return value or ""
         if name in ("TARGET_EXISTS", "TARGET_NAME_IF_EXISTS") and colon:
             target_name = expand_text(rest)
+            if not target_name:
+                return invalid(
+                    content,
+                    f"$<{name}:tgt> expression requires a non-empty valid target name.",
+                )
             if targets is None:
                 if require_targets:
                     raise TargetsNeeded
@@ -941,7 +1118,7 @@ def strip_generator_expressions(
             return target_name if exists else ""
         if name in ("TARGET_RUNTIME_DLLS", "TARGET_RUNTIME_DLL_DIRS") and colon:
             # Only DLL platforms have any. cja doesn't know them on Windows.
-            return ""
+            return unsupported(content) if platform.system() == "Windows" else ""
         if name == "TARGET_NAME" and colon:
             return expand_text(rest)
         if name == "TARGET_POLICY" and colon:
@@ -952,17 +1129,39 @@ def strip_generator_expressions(
             kind, part = artifact.groups()
             args = split_top_level(rest, ",")
             target_name = expand_text(args[0])
-            with_postfix = not (
-                part == "_BASE_NAME"
-                and len(args) == 2
-                and expand_text(args[1]) == "POSTFIX:EXCLUDE"
-            )
+            option = expand_text(args[1]) if part == "_BASE_NAME" and len(args) == 2 else ""
+            if option not in ("", "POSTFIX:INCLUDE", "POSTFIX:EXCLUDE"):
+                return invalid(
+                    content,
+                    'Wrong second parameter: "POSTFIX:INCLUDE" or "POSTFIX:EXCLUDE"'
+                    " is expected",
+                )
+            with_postfix = option != "POSTFIX:EXCLUDE"
             if targets is None:
                 if require_targets:
                     raise TargetsNeeded
                 return ""
             info = targets.get(target_name)
-            if info is None or not info.has_file(kind):
+            if info is None or not info.directory:
+                return target_without_file(content, target_name)
+            kind_name = f"TARGET_{kind}FILE"
+            if kind == "LINKER_" and info.type == "EXECUTABLE":
+                return invalid(
+                    content,
+                    f"{kind_name} is allowed only for libraries and executables with"
+                    " ENABLE_EXPORTS.",
+                )
+            if kind == "LINKER_LIBRARY_" and info.type == "EXECUTABLE":
+                return invalid(
+                    content, f"{kind_name} is allowed only for libraries with ENABLE_EXPORTS."
+                )
+            if kind == "SONAME_" and info.type != "SHARED_LIBRARY":
+                return invalid(content, f"{kind_name} is allowed only for SHARED libraries.")
+            if not info.has_file(kind):
+                # Like CMake, that's empty for an import file without DLLs.
+                # cja doesn't know them on Windows.
+                if platform.system() == "Windows" and info.type.endswith("_LIBRARY"):
+                    return unsupported(content)
                 return ""
             if part == "":
                 if target_file_uses is not None and target_name not in target_file_uses:
@@ -983,7 +1182,15 @@ def strip_generator_expressions(
             # The same, about another target
             args = split_top_level(content[len("TARGET_GENEX_EVAL:") :], ",", maxsplit=1)
             if len(args) != 2:
-                return ""
+                return invalid(
+                    content, "$<TARGET_GENEX_EVAL> expression requires 2 parameters."
+                )
+            if targets is not None and expand_text(args[0]) not in targets:
+                return invalid(
+                    content,
+                    f'$<TARGET_GENEX_EVAL:tgt, ...> target "{expand_text(args[0])}"'
+                    " not found.",
+                )
             return strip_generator_expressions(
                 expand_text(args[1]),
                 variables,
@@ -999,6 +1206,7 @@ def strip_generator_expressions(
                 targets=targets,
                 link_language=link_language,
                 require_link_language=require_link_language,
+                on_error=on_error,
             )
         if content.startswith("TARGET_OBJECTS:"):
             if target_objects is None:
@@ -1009,13 +1217,17 @@ def strip_generator_expressions(
                 content[len("LINK_LIBRARY:") :], ","
             )
             link_format = _LINK_LIBRARY_FEATURES.get(expand_text(feature))
-            if link_format is not None:
-                return ";".join(
-                    link_format.format(library)
-                    for item in libraries
-                    for library in expand_text(item).split(";")
-                    if library
-                )
+            if link_format is None:
+                return unsupported(content)
+            return ";".join(
+                link_format.format(library)
+                for item in libraries
+                for library in expand_text(item).split(";")
+                if library
+            )
+        if name in ("OUTPUT_CONFIG", "COMMAND_CONFIG") and colon:
+            # cja has one configuration.
+            return expand_text(rest)
         if content in ("CONFIG", "CONFIGURATION"):
             return variables.get("CMAKE_BUILD_TYPE", "")
         if content.startswith("CONFIG:"):
@@ -1043,22 +1255,38 @@ def strip_generator_expressions(
             ]
             return "1" if compile_language in langs else "0"
 
-        if content.startswith("IF:"):
+        if name == "IF":
             # $<IF:condition,true_string,false_string>. Like in CMake, only
             # the string that's chosen is evaluated.
-            args = split_top_level(content[len("IF:") :], ",")
-            if len(args) != 3:
+            args = parameters(content, 3)
+            if args is None:
                 return ""
-            return expand_text(args[1] if is_truthy(expand_text(args[0])) else args[2])
+            before = errors
+            condition = zero_or_one(args[0])
+            if condition is None:
+                if errors == before:
+                    invalid(
+                        content,
+                        "First parameter to $<IF> must resolve to exactly one '0' or"
+                        " '1' value.",
+                    )
+                return ""
+            return expand_text(args[1] if condition == "1" else args[2])
 
-        # Generic conditional form: $<condition:string>
-        cond_parts = split_top_level(content, ":", maxsplit=1)
-        if len(cond_parts) == 2:
-            condition = expand_text(cond_parts[0])
-            if is_truthy(condition):
-                return expand_text(cond_parts[1])
-            return ""
-        return ""
+        # $<condition:string>, where the condition is 0 or 1, also as what an
+        # expression evaluates to
+        identifier, *string = split_top_level(content, ":", maxsplit=1)
+        if "$<" in identifier or identifier in ("0", "1"):
+            before = errors
+            condition = zero_or_one(identifier)
+            if condition is None:
+                if errors == before:
+                    invalid(content, "Expression did not evaluate to a known generator expression")
+                return ""
+            return expand_text(string[0]) if condition == "1" and string else ""
+        if identifier in _CMAKE_GENEX_NAMES:
+            return unsupported(content)
+        return invalid(content, "Expression did not evaluate to a known generator expression")
 
     def expand_text(text: str) -> str:
         out: list[str] = []
@@ -1089,6 +1317,7 @@ def link_option_args(
     target_files: dict[str, str] | None = None,
     targets: Mapping[str, TargetInfo] | None = None,
     link_language: str | None = None,
+    on_error: Callable[[str], None] | None = None,
 ) -> list[str]:
     """Turn LINK_OPTIONS entries into link command arguments, like CMake.
 
@@ -1097,8 +1326,8 @@ def link_option_args(
     (except within ``SHELL:`` groups).
 
     ``target_property``, ``current_target``, ``target_file_dirs``,
-    ``target_files``, ``targets`` and ``link_language`` are for the generator
-    expressions in them, like for strip_generator_expressions().
+    ``target_files``, ``targets``, ``link_language`` and ``on_error`` are for
+    the generator expressions in them, like for strip_generator_expressions().
     """
     args: list[str] = []
     seen: set[str] = set()
@@ -1112,6 +1341,7 @@ def link_option_args(
             current_target=current_target,
             targets=targets,
             link_language=link_language,
+            on_error=on_error,
         )
         for item in evaluated.split(";"):
             linker = item.startswith("LINKER:")

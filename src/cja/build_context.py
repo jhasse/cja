@@ -307,6 +307,9 @@ class BuildContext:
     # The same for the other generator expressions about targets, by the
     # names of all targets and aliases, e.g. for $<TARGET_EXISTS:...>
     target_infos: dict[str, TargetInfo] = field(default_factory=dict)
+    # What reports an invalid or unsupported generator expression, made for
+    # where it is (a file and a line, or None and 0). The generator sets it.
+    genex_reporter: Callable[[Path | None, int], Callable[[str], None]] | None = None
 
     def __post_init__(self) -> None:
         self.current_source_dir = self.source_dir

@@ -425,7 +425,6 @@ _TARGETS = {
         # What doesn't have such a file
         ("$<TARGET_FILE_NAME:iface>", ""),
         ("$<TARGET_SONAME_FILE:slib>", ""),
-        ("$<TARGET_LINKER_FILE:modlib>", ""),
         ("$<TARGET_FILE_NAME:nope>", ""),
     ],
 )
@@ -443,6 +442,10 @@ def test_strip_generator_expressions_targets(value: str, expected: str) -> None:
         ("$<TARGET_SONAME_FILE:shlib>", "/b/libshlib_d.so"),
         ("$<TARGET_SONAME_FILE_DIR:shlib>", "/b"),
         ("$<TARGET_RUNTIME_DLLS:app>", ""),
+        # Like CMake, a module is a library too.
+        ("$<TARGET_LINKER_FILE:modlib>", "/b/libmodlib.so"),
+        ("$<TARGET_LINKER_LIBRARY_FILE_NAME:modlib>", "libmodlib.so"),
+        ("$<TARGET_SONAME_FILE:modlib>", ""),
     ],
 )
 def test_strip_generator_expressions_shared_library_files(
@@ -538,6 +541,159 @@ def test_strip_generator_expressions_link_language_needed() -> None:
 
     with pytest.raises(LinkLanguageNeeded):
         strip_generator_expressions("$<LINK_LANGUAGE:CXX>", require_link_language=True)
+
+
+def _errors(value: str) -> tuple[str, list[str]]:
+    """What a value evaluates to and the errors reported about it."""
+    messages: list[str] = []
+    result = strip_generator_expressions(
+        value,
+        {"CMAKE_C_COMPILER_ID": "Clang"},
+        targets=_TARGETS,
+        on_error=messages.append,
+    )
+    return result, messages
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        # Like CMake 4.3 reports them
+        ("$<2:a>", "Expression did not evaluate to a known generator expression"),
+        ("$<ON:a>", "Expression did not evaluate to a known generator expression"),
+        ("$<:a>", "Expression did not evaluate to a known generator expression"),
+        ("$<FOO:a>", "Expression did not evaluate to a known generator expression"),
+        ("$<FOO>", "Expression did not evaluate to a known generator expression"),
+        (
+            "$<IF:2,a,b>",
+            "First parameter to $<IF> must resolve to exactly one '0' or '1' value.",
+        ),
+        (
+            "$<IF:1,a>",
+            "$<IF> expression requires 3 comma separated parameters, but got 2 instead.",
+        ),
+        ("$<IF>", "$<IF> expression requires 3 comma separated parameters, but got 0 instead."),
+        ("$<NOT:2>", "$<NOT> parameter must resolve to exactly one '0' or '1' value."),
+        ("$<NOT:1,0>", "$<NOT> expression requires exactly one parameter."),
+        ("$<NOT>", "$<NOT> expression requires exactly one parameter."),
+        ("$<AND:1,2>", "Parameters to $<AND> must resolve to either '0' or '1'."),
+        ("$<OR:0,x>", "Parameters to $<OR> must resolve to either '0' or '1'."),
+        ("$<BOOL:a,b>", "$<BOOL> expression requires exactly one parameter."),
+        ("$<EQUAL:1,x>", "$<EQUAL> parameter x is not a valid integer."),
+        (
+            "$<EQUAL:1>",
+            "$<EQUAL> expression requires 2 comma separated parameters, but got 1 instead.",
+        ),
+        (
+            "$<STREQUAL:a,b,c>",
+            "$<STREQUAL> expression requires 2 comma separated parameters, but got 3"
+            + " instead.",
+        ),
+        (
+            "$<FILTER:a;b,KEEP,a>",
+            "$<FILTER:...> second parameter must be either INCLUDE or EXCLUDE",
+        ),
+        (
+            "$<JOIN:a>",
+            "$<JOIN> expression requires 2 comma separated parameters, but got 1 instead.",
+        ),
+        ("$<REMOVE_DUPLICATES:a,b>", "$<REMOVE_DUPLICATES> expression requires exactly one parameter."),
+        ("$<LOWER_CASE>", "$<LOWER_CASE> expression requires exactly one parameter."),
+        ("$<SHELL_PATH:rel/path>", '"rel/path" is not an absolute path.'),
+        (
+            "$<COMPILE_LANG_AND_ID:C>",
+            "$<COMPILE_LANG_AND_ID> expression requires at least two parameters.",
+        ),
+        (
+            "$<TARGET_EXISTS:>",
+            "$<TARGET_EXISTS:tgt> expression requires a non-empty valid target name.",
+        ),
+        ("$<TARGET_EXISTS:a,b>", "$<TARGET_EXISTS> expression requires exactly one parameter."),
+        ("$<TARGET_FILE_NAME:nope>", 'No target "nope"'),
+        ("$<TARGET_FILE_NAME:iface>", 'Target "iface" is not an executable or library.'),
+        (
+            "$<TARGET_LINKER_FILE:app>",
+            "TARGET_LINKER_FILE is allowed only for libraries and executables with"
+            + " ENABLE_EXPORTS.",
+        ),
+        ("$<TARGET_SONAME_FILE:slib>", "TARGET_SONAME_FILE is allowed only for SHARED libraries."),
+        (
+            "$<TARGET_FILE_BASE_NAME:shlib,POSTFIX:FOO>",
+            'Wrong second parameter: "POSTFIX:INCLUDE" or "POSTFIX:EXCLUDE" is expected',
+        ),
+        ("$<TARGET_PROPERTY:nope,NAME>", 'Target "nope" not found.'),
+        (
+            "$<TARGET_PROPERTY:a,b,c>",
+            "$<TARGET_PROPERTY:...> expression requires one or two parameters",
+        ),
+        ("$<TARGET_GENEX_EVAL:nope,x>", '$<TARGET_GENEX_EVAL:tgt, ...> target "nope" not found.'),
+    ],
+)
+def test_strip_generator_expressions_errors(value: str, message: str) -> None:
+    """What CMake rejects is reported, and empty."""
+    result, messages = _errors(value)
+    assert messages == [f"generator expression {value}: {message}"]
+    assert result == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "$<TARGET_PDB_FILE:app>",
+        "$<COMPILE_FEATURES:cxx_std_17>",
+        "$<LIST:LENGTH,a;b>",
+        "$<TARGET_FILE_NAME:imp>",
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,lib>",
+    ],
+)
+def test_strip_generator_expressions_unsupported(value: str) -> None:
+    """What CMake has but cja doesn't support is reported, and empty."""
+    result, messages = _errors(value)
+    assert messages == [f"generator expression {value} isn't supported"]
+    assert result == ""
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # A condition that's invalid because of what it has is reported once.
+        ("$<$<FOO:x>:y>", "generator expression $<FOO:x>: "),
+        ("$<NOT:$<TARGET_PDB_FILE:app>>", "generator expression $<TARGET_PDB_FILE:app> "),
+        ("$<IF:$<NOT:2>,a,b>", "generator expression $<NOT:2>: "),
+        ("$<AND:1,$<OR:x>>", "generator expression $<OR:x>: "),
+    ],
+)
+def test_strip_generator_expressions_errors_are_reported_once(
+    value: str, expected: str
+) -> None:
+    result, messages = _errors(value)
+    assert len(messages) == 1
+    assert messages[0].startswith(expected)
+    assert result == ""
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # Commas of what takes them as content
+        ("$<1:a,b>", "a,b"),
+        ("$<LOWER_CASE:A,B>", "a,b"),
+        ("$<MAKE_C_IDENTIFIER:a,b>", "a_b"),
+        ("$<GENEX_EVAL:a,b>", "a,b"),
+        ("$<BUILD_INTERFACE:a,b>", "a,b"),
+        ("$<JOIN:a;b,x,y>", "ax,yb"),
+        # cja has one configuration.
+        ("$<OUTPUT_CONFIG:x>", "x"),
+        ("$<COMMAND_CONFIG:x>", "x"),
+        # What decides AND and OR is the last parameter that's evaluated.
+        ("$<AND:0,$<FOO>>", "0"),
+        ("$<OR:1,$<FOO>>", "1"),
+    ],
+)
+def test_strip_generator_expressions_without_errors(value: str, expected: str) -> None:
+    result, messages = _errors(value)
+    assert messages == []
+    assert result == expected
 
 
 def test_strip_generator_expressions_link_library() -> None:

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePath
 from typing import cast
 
@@ -815,6 +816,19 @@ def _format_compile_definition_flag(definition: str) -> str:
     return _escape_flag(f"-D{strip_generator_expressions(definition)}")
 
 
+def _genex_reporter_for(
+    ctx: BuildContext, target_name: str
+) -> Callable[[str], None] | None:
+    """What reports an invalid generator expression in what a target is
+    built with, where the target is."""
+    if ctx.genex_reporter is None:
+        return None
+    target = ctx.get_library(target_name) or ctx.get_executable(target_name)
+    if target is None:
+        return ctx.genex_reporter(None, 0)
+    return ctx.genex_reporter(target.defined_file, target.defined_line)
+
+
 def _evaluate_for_target(
     ctx: BuildContext,
     value: str,
@@ -843,6 +857,7 @@ def _evaluate_for_target(
         require_compile_language=require_compile_language,
         targets=ctx.target_infos,
         link_language=link_language,
+        on_error=_genex_reporter_for(ctx, target_name),
     )
 
 
@@ -1035,6 +1050,7 @@ def _dependency_link_options(
             ctx.target_files,
             ctx.target_infos,
             link_language,
+            _genex_reporter_for(ctx, target_name),
         )
     ]
 
@@ -1369,6 +1385,35 @@ def generate_ninja(
                 return "<unknown>"
             rel = make_relative(str(path), ctx.source_dir)
             return f"{rel}:{line}" if line > 0 else rel
+
+        reported_genex: set[str] = set()
+
+        def _genex_reporter(
+            origin_file: Path | None, origin_line: int
+        ) -> Callable[[str], None]:
+            """What reports an invalid or unsupported generator expression where
+            it is: as a warning, or with --strict as an error.
+
+            Each message is reported once, as e.g. the usage requirements of a
+            library are evaluated for each target that uses it.
+            """
+            prefix = f"{format_origin(origin_file, origin_line)}: " if origin_file else ""
+
+            def report(message: str) -> None:
+                if message in reported_genex:
+                    return
+                reported_genex.add(message)
+                if strict:
+                    print(f"{prefix}{error_label} {message}", file=sys.stderr)
+                    raise SystemExit(1)
+                if not ctx.quiet:
+                    print(f"{prefix}{warning_label} {message}", file=sys.stderr)
+
+            return report
+
+        ctx.genex_reporter = _genex_reporter
+        # Where the generator expressions of custom commands and tests are
+        genex_origin: tuple[Path | None, int] = (None, 0)
 
         def register_output(
             output: str, origin_file: Path | None, origin_line: int
@@ -1878,6 +1923,7 @@ def generate_ninja(
                 target_files,
                 target_property=ctx.target_property,
                 targets=ctx.target_infos,
+                on_error=_genex_reporter(*genex_origin),
             )
 
         def _resolve_dependency(dep: str) -> str:
@@ -1945,6 +1991,7 @@ def generate_ninja(
                     target_property=ctx.target_property,
                     current_target=generated.target,
                     targets=ctx.target_infos,
+                    on_error=_genex_reporter(generated.defined_file, generated.defined_line),
                 )
 
             if generated.condition is not None and not is_truthy(
@@ -2012,6 +2059,7 @@ def generate_ninja(
                     current_target=current_target,
                     target_file_uses=target_file_uses,
                     targets=ctx.target_infos,
+                    on_error=_genex_reporter(*genex_origin),
                 )
                 for c in command
             ]
@@ -2048,6 +2096,8 @@ def generate_ninja(
             paths: list[str], origin_file: Path | None, origin_line: int
         ) -> list[str]:
             """The ninja nodes of the outputs or byproducts of a custom command."""
+            nonlocal genex_origin
+            genex_origin = (origin_file, origin_line)
             nodes: list[str] = []
             for o in paths:
                 # Evaluate generator expressions (e.g. $<$<BOOL:..>:/$<CONFIG>>)
@@ -2087,6 +2137,7 @@ def generate_ninja(
         for custom_cmd, (outputs, byproducts) in zip(
             ctx.custom_commands, custom_command_nodes, strict=True
         ):
+            genex_origin = (custom_cmd.defined_file, custom_cmd.defined_line)
 
             # Process multiple commands
             used_targets: list[str] = []
@@ -2129,6 +2180,7 @@ def generate_ninja(
         # Generate custom targets (phony targets)
         custom_target_all: list[str] = []
         for ct in ctx.custom_targets:
+            genex_origin = (ct.defined_file, ct.defined_line)
             ct_depends = []
             for raw in ct.depends:
                 # DEPENDS may carry generator expressions and arrive as a single
@@ -3549,6 +3601,7 @@ def generate_ninja(
 
             # Generate POST_BUILD steps
             if exe.post_build_commands:
+                genex_origin = (exe.defined_file, exe.defined_line)
                 stamp_rel = f"CMakeFiles/{exe.name}.post_build"
                 stamp = f"$builddir/{stamp_rel}"
                 stamp_path = str(ctx.build_dir.absolute() / stamp_rel)
@@ -3660,6 +3713,7 @@ def generate_ninja(
                     target_file_dirs_resolved,
                     target_files_resolved,
                     targets=ctx.target_infos,
+                    on_error=_genex_reporter(None, 0),
                 )
 
             # Test fixtures: a test with FIXTURES_REQUIRED runs after the
