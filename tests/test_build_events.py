@@ -114,6 +114,30 @@ def test_build_events_using_their_target(tmp_path: Path) -> None:
     assert "||" not in post_build
 
 
+def test_waiting_for_an_executable_waits_for_its_post_build(tmp_path: Path) -> None:
+    """Like in CMake, what waits for an executable waits for its POST_BUILD
+    commands too, also through an alias."""
+    ninja = _configure(
+        tmp_path,
+        "enable_testing()\n"
+        "add_executable(app main.c)\n"
+        "add_executable(ns::app ALIAS app)\n"
+        "add_custom_command(TARGET app POST_BUILD COMMAND echo post)\n"
+        "add_custom_target(after COMMAND echo after)\n"
+        "add_dependencies(after app)\n"
+        "add_custom_command(OUTPUT runs.txt COMMAND ns::app)\n"
+        "add_custom_command(OUTPUT depends.txt COMMAND echo DEPENDS app)\n"
+        "add_custom_target(outputs ALL DEPENDS runs.txt depends.txt)\n"
+        "add_test(NAME test COMMAND app)\n",
+    )
+
+    step = "$builddir/CMakeFiles/app.post_build"
+    assert _edge(ninja, "$builddir/after.stamp")[0].endswith(f"|| {step}")
+    assert _edge(ninja, "$builddir/runs.txt")[0].endswith(f"|| {step}")
+    assert _edge(ninja, "$builddir/depends.txt")[0].endswith(f"custom_command {step}")
+    assert _edge(ninja, "test_test:")[0].endswith(f"| {step}")
+
+
 @pytest.mark.parametrize("kind", ["INTERFACE", "OBJECT"])
 def test_libraries_without_build_events(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
@@ -146,6 +170,7 @@ def test_build(tmp_path: Path) -> None:
         "target_link_libraries(app PRIVATE lib)\n"
         f'add_custom_command(TARGET app PRE_LINK COMMAND {append} "link " >> {log})\n'
         f'add_custom_command(TARGET app PRE_BUILD COMMAND {append} "build " >> {log})\n'
+        f'add_custom_command(TARGET app POST_BUILD COMMAND {append} "post " >> {log})\n'
         f'add_custom_target(custom ALL COMMAND {append} "own " >> {log})\n'
         f'add_custom_command(TARGET custom PRE_BUILD COMMAND {append} "pre " >> {log})\n'
         "add_dependencies(custom app)\n",
@@ -153,10 +178,10 @@ def test_build(tmp_path: Path) -> None:
     )
 
     subprocess.run(["ninja", "-j1"], cwd=tmp_path, check=True, capture_output=True)
-    assert (tmp_path / "log.txt").read_text() == "lib build link own pre "
+    assert (tmp_path / "log.txt").read_text() == "lib build link post own pre "
 
     # Linking again runs them again.
     (tmp_path / "log.txt").unlink()
     (tmp_path / "main.c").write_text("int main(void) { return 1 - 1; }\n")
-    subprocess.run(["ninja", "-j1", f"build/app{EXE_EXT}"], cwd=tmp_path, check=True)
-    assert (tmp_path / "log.txt").read_text() == "build link "
+    subprocess.run(["ninja", "-j1"], cwd=tmp_path, check=True, capture_output=True)
+    assert (tmp_path / "log.txt").read_text() == "build link post "

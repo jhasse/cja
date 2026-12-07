@@ -1916,8 +1916,19 @@ def generate_ninja(
         executable_files.update(imported_executables)
         _add_executable_aliases(executable_files)
 
+        # Like in CMake, what waits for an executable waits for its POST_BUILD
+        # commands, too: for the step that runs them, by its name or an alias.
+        post_build_steps = {
+            exe.name: f"$builddir/CMakeFiles/{exe.name}.post_build"
+            for exe in ctx.executables
+            if exe.post_build_commands
+        }
+        _add_executable_aliases(post_build_steps)
+
         def _resolve_target_dep(name: str) -> str | None:
             """Resolve a target name to a ninja node for use as an order-only dep."""
+            if name in post_build_steps:
+                return post_build_steps[name]
             if name in target_files:
                 return target_files[name]
             lib = ctx.get_library(name)
@@ -1982,6 +1993,8 @@ def generate_ninja(
             d = _expand_genex(dep)
             if not d or Path(d).is_absolute():
                 return d
+            if d in post_build_steps:
+                return post_build_steps[d]
             if d in target_files:
                 return target_files[d]
             if (ctx.source_dir / d).exists():
@@ -2071,7 +2084,9 @@ def generate_ninja(
             """The ninja node of the file of a target that is built here, by
             its name or an alias. None for others, e.g. imported targets."""
             target = ctx.get_executable(name) or ctx.get_library(name)
-            return target_files.get(target.name) if target else None
+            if target is None:
+                return None
+            return post_build_steps.get(target.name) or target_files.get(target.name)
 
         def _format_command(
             command: list[str],
@@ -3933,7 +3948,7 @@ def generate_ninja(
                 cmd = [_quote_test_arg(a) for a in cmd]
                 target_exe = exe_outputs.get(exe_name)
                 if target_exe is not None:
-                    depends.append(target_exe)
+                    depends.append(post_build_steps.get(exe_name, target_exe))
                 elif exe_name in imported_executables:
                     cmd[0] = _quote_test_arg(imported_executables[exe_name])
 
