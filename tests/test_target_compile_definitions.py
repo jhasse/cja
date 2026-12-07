@@ -98,6 +98,31 @@ def test_target_compile_definitions_bool_genex(tmp_path: Path) -> None:
     assert "-DJSON_DIAGNOSTICS=0" in ninja_content
 
 
+def test_target_compile_definitions_platform_id_genex(tmp_path: Path) -> None:
+    """$<PLATFORM_ID> is the system that cja configures for."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.10)\n"
+        "project(PlatformIdTest C)\n"
+        "add_executable(app main.c)\n"
+        "target_compile_definitions(app PRIVATE\n"
+        "    $<$<PLATFORM_ID:${CMAKE_SYSTEM_NAME}>:THIS_PLATFORM>\n"
+        "    $<$<PLATFORM_ID:Other,${CMAKE_SYSTEM_NAME}>:AMONG_PLATFORMS>\n"
+        "    $<$<PLATFORM_ID:Other>:OTHER_PLATFORM>\n"
+        "    $<$<STREQUAL:$<PLATFORM_ID>,${CMAKE_SYSTEM_NAME}>:SAME_NAME>)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build")
+
+    content = (tmp_path / "build.ninja").read_text()
+    assert "-DTHIS_PLATFORM" in content
+    assert "-DAMONG_PLATFORMS" in content
+    assert "-DOTHER_PLATFORM" not in content
+    assert "-DSAME_NAME" in content
+
+
 def test_target_compile_definitions_genex_space_separated_values(tmp_path: Path) -> None:
     """Space-separated genex values should emit separate -D flags."""
     ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")

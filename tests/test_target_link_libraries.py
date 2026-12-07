@@ -131,6 +131,30 @@ def test_target_link_libraries_genex_false_branch_omitted(tmp_path: Path) -> Non
     assert "stdc++fs" not in content
 
 
+@pytest.mark.parametrize(
+    ("system_name", "linked"), [("Darwin", True), ("iOS", True), ("Linux", False)]
+)
+def test_target_link_libraries_platform_id_genex(
+    tmp_path: Path, system_name: str, linked: bool
+) -> None:
+    """What $<PLATFORM_ID:...> guards is only linked on these platforms."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.variables["CMAKE_SYSTEM_NAME"] = system_name
+    genex = "$<$<PLATFORM_ID:Darwin,iOS>:-Wl,-framework,CoreFoundation>"
+    commands = [
+        Command(name="add_library", args=["mylib", "STATIC", "lib.c"], line=1),
+        Command(name="target_link_libraries", args=["mylib", "PUBLIC", genex], line=2),
+        Command(name="add_executable", args=["app", "main.c"], line=3),
+        Command(name="target_link_libraries", args=["app", "PRIVATE", "mylib"], line=4),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    ninja_file = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_file, "build")
+    content = ninja_file.read_text()
+    assert ("-Wl,-framework,CoreFoundation" in content) == linked
+
+
 def test_alias_to_shared_library_is_linked_by_output(tmp_path: Path) -> None:
     """Alias to SHARED library should resolve to the generated library output."""
     ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")

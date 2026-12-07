@@ -147,6 +147,37 @@ def test_strip_generator_expressions_compiler_version_condition() -> None:
     assert strip_generator_expressions(value, variables) == "stdc++fs"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<PLATFORM_ID>", "Linux"),
+        ("$<PLATFORM_ID:Linux>", "1"),
+        ("$<PLATFORM_ID:Darwin>", "0"),
+        # Any of several platforms
+        ("$<PLATFORM_ID:Darwin,iOS,Linux>", "1"),
+        ("$<PLATFORM_ID:Darwin,iOS,tvOS>", "0"),
+        # Like in CMake, the case matters
+        ("$<PLATFORM_ID:linux>", "0"),
+        ("$<PLATFORM_ID:$<PLATFORM_ID>>", "1"),
+        ("$<$<PLATFORM_ID:Linux>:-pthread>", "-pthread"),
+        ("$<$<PLATFORM_ID:Darwin>:-Wl,-framework,CoreFoundation>", ""),
+        ("$<$<NOT:$<PLATFORM_ID:AIX>>:NO_AIX>", "NO_AIX"),
+    ],
+)
+def test_strip_generator_expressions_platform_id(value: str, expected: str) -> None:
+    """$<PLATFORM_ID> is CMAKE_SYSTEM_NAME, and $<PLATFORM_ID:...> whether
+    it's one of the given platforms."""
+    variables = {"CMAKE_SYSTEM_NAME": "Linux"}
+    assert strip_generator_expressions(value, variables) == expected
+
+
+def test_strip_generator_expressions_platform_id_unknown() -> None:
+    """Without a CMAKE_SYSTEM_NAME no platform matches."""
+    assert strip_generator_expressions("$<PLATFORM_ID>") == ""
+    assert strip_generator_expressions("$<PLATFORM_ID:Linux>") == "0"
+    assert strip_generator_expressions("$<$<PLATFORM_ID:Linux>:-pthread>") == ""
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (

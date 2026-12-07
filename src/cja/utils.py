@@ -649,6 +649,15 @@ def strip_generator_expressions(
             ]
             current = variables.get("CMAKE_C_COMPILER_ID", "")
             return "1" if current and current in args else "0"
+        if content == "PLATFORM_ID":
+            return variables.get("CMAKE_SYSTEM_NAME", "")
+        if content.startswith("PLATFORM_ID:"):
+            platforms = [
+                expand_text(a)
+                for a in split_top_level(content[len("PLATFORM_ID:") :], ",")
+            ]
+            current = variables.get("CMAKE_SYSTEM_NAME", "")
+            return "1" if current and current in platforms else "0"
         if content.startswith("TARGET_FILE_DIR:"):
             target_name = expand_text(content[len("TARGET_FILE_DIR:") :])
             if target_file_dirs and target_name in target_file_dirs:
