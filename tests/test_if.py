@@ -146,15 +146,17 @@ class TestEvaluateCondition:
         )
         assert variables["CMAKE_MATCH_1"] == "libogg-1.3.5"
 
-    def test_matches_unmatched_group_is_empty(self) -> None:
-        """A group that isn't part of the match is empty, e.g. an optional one."""
+    def test_matches_unmatched_group_is_not_set(self) -> None:
+        """Like in CMake, a group that isn't part of the match isn't set, e.g.
+        an optional one, and the count is the number of the last one that is."""
         variables = {"version": "1.3"}
         regex = r"^([0-9]+)\.([0-9]+)(\.([0-9]+))?$"
         assert evaluate_condition(["version", "MATCHES", regex], variables) is True
+        assert variables["CMAKE_MATCH_COUNT"] == "2"
         assert variables["CMAKE_MATCH_1"] == "1"
         assert variables["CMAKE_MATCH_2"] == "3"
-        assert variables["CMAKE_MATCH_3"] == ""
-        assert variables["CMAKE_MATCH_4"] == ""
+        assert "CMAKE_MATCH_3" not in variables
+        assert "CMAKE_MATCH_4" not in variables
 
     def test_in_list(self) -> None:
         variables = {"L": "a;c_std_99;;b", "ITEM": "b"}
@@ -552,3 +554,37 @@ class TestMatchVariables:
         )
         assert ctx.variables["VERSION"] == "1.3"
         assert ctx.variables["PATCH"] == "[]"
+
+    def test_count(self) -> None:
+        ctx = _run(
+            'if("a1b2" MATCHES "a([0-9])b([0-9])")\nendif()\n'
+            "set(TWO_GROUPS ${CMAKE_MATCH_COUNT})\n"
+            'if("a1b2" MATCHES "a[0-9]")\nendif()\n'
+            "set(NO_GROUPS ${CMAKE_MATCH_COUNT})\n"
+            'if("b" MATCHES "(a)?b")\nendif()\n'
+            "set(UNMATCHED_GROUP ${CMAKE_MATCH_COUNT})\n"
+        )
+        assert ctx.variables["TWO_GROUPS"] == "2"
+        assert ctx.variables["NO_GROUPS"] == "0"
+        assert ctx.variables["UNMATCHED_GROUP"] == "0"
+
+    def test_previous_match_is_cleared(self) -> None:
+        """The groups of the match before are emptied, also if nothing matches."""
+        ctx = _run(
+            'if("a1b2" MATCHES "a([0-9])b([0-9])")\nendif()\n'
+            'if("q7" MATCHES "q([0-9])")\nendif()\n'
+            'set(FEWER_GROUPS "${CMAKE_MATCH_COUNT}:${CMAKE_MATCH_0}:${CMAKE_MATCH_1}")\n'
+            "if(DEFINED CMAKE_MATCH_2)\n"
+            '  set(SECOND_GROUP "[${CMAKE_MATCH_2}]")\n'
+            "endif()\n"
+            'if("zzz" MATCHES "nomatch")\nendif()\n'
+            'set(NO_MATCH "${CMAKE_MATCH_COUNT}:${CMAKE_MATCH_0}:${CMAKE_MATCH_1}")\n'
+        )
+        assert ctx.variables["FEWER_GROUPS"] == "1:q7:7"
+        assert ctx.variables["SECOND_GROUP"] == "[]"
+        assert ctx.variables["NO_MATCH"] == "0::"
+
+    def test_no_match_without_previous_match(self) -> None:
+        ctx = _run('if("zzz" MATCHES "nomatch")\nendif()\n')
+        assert "CMAKE_MATCH_COUNT" not in ctx.variables
+        assert "CMAKE_MATCH_0" not in ctx.variables
