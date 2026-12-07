@@ -30,6 +30,7 @@ from .syntax import Test
 from .targets import Executable, ImportedTarget, Library
 from .utils import (
     CompileLanguageNeeded,
+    TargetInfo,
     default_archiver,
     ipo_flag,
     is_truthy,
@@ -839,6 +840,7 @@ def _evaluate_for_target(
         target_property=ctx.target_property,
         current_target=target_name,
         require_compile_language=require_compile_language,
+        targets=ctx.target_infos,
     )
 
 
@@ -993,6 +995,7 @@ def _dependency_link_options(
             target_name,
             ctx.target_file_dirs,
             ctx.target_files,
+            ctx.target_infos,
         )
     ]
 
@@ -1634,6 +1637,14 @@ def generate_ninja(
 
             Returns its directory, the same as a Ninja path, and its file name.
             """
+            directory, ninja_dir, *parts = _target_file_parts(target)
+            return directory, ninja_dir, "".join(parts)
+
+        def _target_file_parts(
+            target: Library | Executable,
+        ) -> tuple[str, str, str, str, str, str]:
+            """Where a target's output file goes: its directory, the same as a
+            Ninja path, and the prefix, name, postfix and suffix of its file."""
             # The kind of output file, as in RUNTIME_OUTPUT_DIRECTORY
             if isinstance(target, Executable) or (
                 target.lib_type == "SHARED" and platform.system() == "Windows"
@@ -1687,7 +1698,7 @@ def generate_ninja(
             prefix = props.get("PREFIX", prefix)
             suffix = props.get("SUFFIX", suffix)
             postfix = props.get(f"{build_type}_POSTFIX", "")
-            return directory, ninja_dir, f"{prefix}{name}{postfix}{suffix}"
+            return directory, ninja_dir, prefix, name, postfix, suffix
 
         # Pre-compute target file directories and paths for the
         # $<TARGET_FILE_DIR:...> and $<TARGET_FILE:...> genex
@@ -1733,6 +1744,47 @@ def generate_ninja(
                         values[alias.name] = values[library.name]
 
         _add_aliases(target_file_dirs, target_files)
+
+        # What the other generator expressions about targets need
+        target_infos: dict[str, TargetInfo] = {}
+        for target in (*ctx.executables, *ctx.libraries):
+            if isinstance(target, Library) and target.is_alias:
+                continue
+            if isinstance(target, Executable):
+                target_type = "EXECUTABLE"
+            else:
+                target_type = f"{target.lib_type}_LIBRARY"
+            if target.name in target_files:
+                directory, _, prefix, base_name, postfix, suffix = _target_file_parts(
+                    target
+                )
+                target_infos[target.name] = TargetInfo(
+                    target_type,
+                    to_posix_path(os.path.abspath(directory)),
+                    prefix,
+                    base_name,
+                    postfix,
+                    suffix,
+                )
+            else:
+                target_infos[target.name] = TargetInfo(target_type)
+        for name, imported in ctx.imported_targets.items():
+            location = imported_executables.get(name)
+            if location:
+                directory, _, file_name = location.rpartition("/")
+                target_infos[name] = TargetInfo("EXECUTABLE", directory, base_name=file_name)
+            else:
+                target_infos[name] = TargetInfo("EXECUTABLE" if imported.executable else "UNKNOWN")
+        for custom_target in ctx.custom_targets:
+            target_infos[custom_target.name] = TargetInfo("UTILITY")
+        for alias in ctx.libraries:
+            library = ctx.get_library(alias.name) if alias.is_alias else None
+            if library is not None and library.name in target_infos:
+                target_infos[alias.name] = target_infos[library.name]
+        for alias, executable in ctx.executable_aliases.items():
+            if executable in target_infos:
+                target_infos[alias] = target_infos[executable]
+        ctx.target_infos = target_infos
         # Only an executable is run by its name as a COMMAND.
         executable_files = {exe.name: target_files[exe.name] for exe in ctx.executables}
         executable_files.update(imported_executables)
@@ -1786,6 +1838,7 @@ def generate_ninja(
                 target_file_dirs,
                 target_files,
                 target_property=ctx.target_property,
+                targets=ctx.target_infos,
             )
 
         def _resolve_dependency(dep: str) -> str:
@@ -1852,6 +1905,7 @@ def generate_ninja(
                     target_files_abs,
                     target_property=ctx.target_property,
                     current_target=generated.target,
+                    targets=ctx.target_infos,
                 )
 
             if generated.condition is not None and not is_truthy(
@@ -1918,6 +1972,7 @@ def generate_ninja(
                     target_property=ctx.target_property,
                     current_target=current_target,
                     target_file_uses=target_file_uses,
+                    targets=ctx.target_infos,
                 )
                 for c in command
             ]
@@ -3476,6 +3531,7 @@ def generate_ninja(
                     ctx.variables,
                     target_file_dirs_resolved,
                     target_files_resolved,
+                    targets=ctx.target_infos,
                 )
 
             # Test fixtures: a test with FIXTURES_REQUIRED runs after the

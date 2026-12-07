@@ -7,7 +7,8 @@ import sys
 import tarfile
 import time
 import zipfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from urllib.parse import unquote, urlparse
 
@@ -553,6 +554,13 @@ _LINK_LIBRARY_FEATURES = {
     "REEXPORT_FRAMEWORK": "-Wl,-reexport_framework,{}",
 }
 
+# $<TARGET_<kind>FILE<part>:...>, except $<TARGET_FILE:...> and
+# $<TARGET_FILE_DIR:...>: the kind of file and the part of its path
+_TARGET_ARTIFACT_RE = re.compile(
+    r"TARGET_(LINKER_LIBRARY_|LINKER_IMPORT_|LINKER_|SONAME_IMPORT_|SONAME_|IMPORT_|)"
+    r"FILE(_NAME|_DIR|_BASE_NAME|_PREFIX|_SUFFIX|)"
+)
+
 # The comparisons of two values: what's compared and the orders (-1 for less,
 # 0 for equal, 1 for greater) for which they are true
 _GENEX_COMPARISONS: dict[str, tuple[str, tuple[int, ...]]] = {
@@ -591,9 +599,47 @@ class CompileLanguageNeeded(Exception):
     """A generator expression is about the language being compiled, which isn't known."""
 
 
-class TargetFilesNeeded(Exception):
-    """A generator expression is about the file of a target, which isn't known
-    yet: like in CMake, it's evaluated once all targets are."""
+class TargetsNeeded(Exception):
+    """A generator expression is about a target, e.g. its file or whether it
+    exists, which isn't known yet: like in CMake, it's evaluated once all
+    targets are."""
+
+
+@dataclass(frozen=True)
+class TargetInfo:
+    """What generator expressions about a target need to know of it."""
+
+    # Like the TYPE property, e.g. STATIC_LIBRARY, or UNKNOWN for an imported
+    # target that isn't an executable
+    type: str
+    # Its file, if it has one: the absolute path of its directory and the
+    # parts of its name
+    directory: str = ""
+    prefix: str = ""
+    base_name: str = ""
+    postfix: str = ""
+    suffix: str = ""
+
+    @property
+    def file_name(self) -> str:
+        return f"{self.prefix}{self.base_name}{self.postfix}{self.suffix}"
+
+    def has_file(self, kind: str) -> bool:
+        """Whether there's a file of a kind of $<TARGET_<kind>FILE:...>, e.g.
+        "LINKER_". On Windows, cja doesn't know import libraries."""
+        if not self.directory:
+            return False
+        dll_platform = platform.system() == "Windows"
+        if kind == "":
+            return True
+        if kind in ("LINKER_", "LINKER_LIBRARY_"):
+            return self.type == "STATIC_LIBRARY" or (
+                self.type == "SHARED_LIBRARY" and not dll_platform
+            )
+        if kind == "SONAME_":
+            return self.type == "SHARED_LIBRARY" and not dll_platform
+        # Import files only exist on Windows, and on macOS with ENABLE_EXPORTS.
+        return False
 
 
 def strip_generator_expressions(
@@ -608,7 +654,8 @@ def strip_generator_expressions(
     require_current_target: bool = False,
     require_compile_language: bool = False,
     target_file_uses: list[str] | None = None,
-    require_target_files: bool = False,
+    require_targets: bool = False,
+    targets: Mapping[str, TargetInfo] | None = None,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -626,9 +673,11 @@ def strip_generator_expressions(
     ``$<TARGET_FILE:tgt>`` is evaluated for: like in CMake, what uses the file
     of a target depends on that target.
 
-    Without ``target_files`` and ``target_file_dirs``, ``$<TARGET_FILE:tgt>``
-    and ``$<TARGET_FILE_DIR:tgt>`` are empty, or with ``require_target_files``
-    they raise TargetFilesNeeded.
+    ``targets`` are all targets, aliases included, for the other generator
+    expressions about targets, like ``$<TARGET_EXISTS:tgt>``.
+
+    Without ``target_files``, ``target_file_dirs`` and ``targets``, what
+    needs them is empty, or with ``require_targets`` it raises TargetsNeeded.
 
     ``compile_language`` is the language being compiled (e.g. ``"C"``,
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
@@ -678,6 +727,8 @@ def strip_generator_expressions(
         return -1
 
     def eval_genex_content(content: str) -> str:
+        # The name of the expression, and what follows it
+        name, colon, rest = content.partition(":")
         if content.startswith("BUILD_INTERFACE:"):
             return expand_text(content[len("BUILD_INTERFACE:") :])
         if content.startswith("INSTALL_INTERFACE:"):
@@ -746,7 +797,6 @@ def strip_generator_expressions(
             if len(args) == 2:
                 return "1" if expand_text(args[0]) == expand_text(args[1]) else "0"
             return "0"
-        name, colon, rest = content.partition(":")
         if colon and name in _GENEX_COMPARISONS:
             args = split_top_level(rest, ",")
             if len(args) != 2:
@@ -802,15 +852,15 @@ def strip_generator_expressions(
             return "1" if current and current in platforms else "0"
         if content.startswith("TARGET_FILE_DIR:"):
             target_name = expand_text(content[len("TARGET_FILE_DIR:") :])
-            if target_file_dirs is None and require_target_files:
-                raise TargetFilesNeeded
+            if target_file_dirs is None and require_targets:
+                raise TargetsNeeded
             if target_file_dirs and target_name in target_file_dirs:
                 return target_file_dirs[target_name]
             return ""
         if content.startswith("TARGET_FILE:"):
             target_name = expand_text(content[len("TARGET_FILE:") :])
-            if target_files is None and require_target_files:
-                raise TargetFilesNeeded
+            if target_files is None and require_targets:
+                raise TargetsNeeded
             if target_files and target_name in target_files:
                 if target_file_uses is not None and target_name not in target_file_uses:
                     target_file_uses.append(target_name)
@@ -830,6 +880,52 @@ def strip_generator_expressions(
                 expand_text(prop_args[0]), expand_text(prop_args[1])
             )
             return value or ""
+        if name in ("TARGET_EXISTS", "TARGET_NAME_IF_EXISTS") and colon:
+            target_name = expand_text(rest)
+            if targets is None:
+                if require_targets:
+                    raise TargetsNeeded
+                return ""
+            exists = target_name in targets
+            if name == "TARGET_EXISTS":
+                return "1" if exists else "0"
+            return target_name if exists else ""
+        if name in ("TARGET_RUNTIME_DLLS", "TARGET_RUNTIME_DLL_DIRS") and colon:
+            # Only DLL platforms have any. cja doesn't know them on Windows.
+            return ""
+        if name == "TARGET_NAME" and colon:
+            return expand_text(rest)
+        if name == "TARGET_POLICY" and colon:
+            # cja has the NEW behavior of all policies.
+            return "1"
+        artifact = _TARGET_ARTIFACT_RE.fullmatch(name)
+        if artifact and colon:
+            kind, part = artifact.groups()
+            args = split_top_level(rest, ",")
+            target_name = expand_text(args[0])
+            with_postfix = not (
+                part == "_BASE_NAME"
+                and len(args) == 2
+                and expand_text(args[1]) == "POSTFIX:EXCLUDE"
+            )
+            if targets is None:
+                if require_targets:
+                    raise TargetsNeeded
+                return ""
+            info = targets.get(target_name)
+            if info is None or not info.has_file(kind):
+                return ""
+            if part == "":
+                if target_file_uses is not None and target_name not in target_file_uses:
+                    target_file_uses.append(target_name)
+                return f"{info.directory}/{info.file_name}"
+            return {
+                "_DIR": info.directory,
+                "_NAME": info.file_name,
+                "_BASE_NAME": info.base_name + (info.postfix if with_postfix else ""),
+                "_PREFIX": info.prefix,
+                "_SUFFIX": info.suffix,
+            }[part]
         if content.startswith("GENEX_EVAL:"):
             # What the content evaluates to is evaluated once more, e.g. the
             # generator expressions in the value of a property.
@@ -850,7 +946,8 @@ def strip_generator_expressions(
                 current_target=expand_text(args[0]),
                 require_compile_language=require_compile_language,
                 target_file_uses=target_file_uses,
-                require_target_files=require_target_files,
+                require_targets=require_targets,
+                targets=targets,
             )
         if content.startswith("TARGET_OBJECTS:"):
             if target_objects is None:
@@ -939,6 +1036,7 @@ def link_option_args(
     current_target: str | None = None,
     target_file_dirs: dict[str, str] | None = None,
     target_files: dict[str, str] | None = None,
+    targets: Mapping[str, TargetInfo] | None = None,
 ) -> list[str]:
     """Turn LINK_OPTIONS entries into link command arguments, like CMake.
 
@@ -946,9 +1044,9 @@ def link_option_args(
     are passed to the linker with ``-Wl,`` and repeated options are dropped
     (except within ``SHELL:`` groups).
 
-    ``target_property``, ``current_target``, ``target_file_dirs`` and
-    ``target_files`` are for the generator expressions in them, like for
-    strip_generator_expressions().
+    ``target_property``, ``current_target``, ``target_file_dirs``,
+    ``target_files`` and ``targets`` are for the generator expressions in
+    them, like for strip_generator_expressions().
     """
     args: list[str] = []
     seen: set[str] = set()
@@ -960,6 +1058,7 @@ def link_option_args(
             target_files,
             target_property=target_property,
             current_target=current_target,
+            targets=targets,
         )
         for item in evaluated.split(";"):
             linker = item.startswith("LINKER:")

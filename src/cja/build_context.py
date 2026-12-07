@@ -21,6 +21,7 @@ from .targets import (
 )
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
+    TargetInfo,
     is_cmake_absolute_path,
     is_truthy,
     make_relative,
@@ -303,6 +304,9 @@ class BuildContext:
     # they're known once all targets are: the generator sets them.
     target_files: dict[str, str] = field(default_factory=dict)
     target_file_dirs: dict[str, str] = field(default_factory=dict)
+    # The same for the other generator expressions about targets, by the
+    # names of all targets and aliases, e.g. for $<TARGET_EXISTS:...>
+    target_infos: dict[str, TargetInfo] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.current_source_dir = self.source_dir

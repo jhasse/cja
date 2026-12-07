@@ -180,3 +180,25 @@ def test_library_alias(tmp_path: Path) -> None:
     assert f"echo {archive} {libs}" in _flags(ninja, "$builddir/out.txt", "cmd")
     assert f'-DLIB=\\"{archive}\\"' in _flags(ninja, "$builddir/app_main.o", "cflags")
     assert _flags(ninja, "test_t", "cmd").endswith(f"echo {archive}")
+
+
+def test_other_target_expressions(tmp_path: Path) -> None:
+    """They're evaluated once all targets are known, like in CMake: a target
+    that's added later exists."""
+    ninja = _configure(
+        tmp_path,
+        "add_executable(app main.c)\n"
+        "target_compile_definitions(app PRIVATE\n"
+        "    LATER=$<TARGET_EXISTS:later> NOPE=$<TARGET_EXISTS:nope>\n"
+        '    NAME="$<TARGET_FILE_NAME:later>" BASE=$<TARGET_FILE_BASE_NAME:later>)\n'
+        "add_custom_command(OUTPUT out.txt\n"
+        "    COMMAND ${CMAKE_COMMAND} -E echo $<TARGET_LINKER_FILE:later> VERBATIM)\n"
+        "add_custom_target(out ALL DEPENDS out.txt)\n"
+        "add_library(later STATIC lib.c)\n",
+    )
+
+    cflags = _flags(ninja, "$builddir/app_main.o", "cflags")
+    assert "-DLATER=1 -DNOPE=0" in cflags
+    assert f'-DNAME=\\"liblater{LIB_EXT}\\" -DBASE=later' in cflags
+    archive = f"$builddir/liblater{LIB_EXT}"
+    assert _edge(ninja, "$builddir/out.txt").endswith(f"|| {archive}")

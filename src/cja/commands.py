@@ -38,7 +38,7 @@ from .targets import TARGET_PROPERTY_FIELDS, Executable, ImportedTarget, Library
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
     HeadTargetNeeded,
-    TargetFilesNeeded,
+    TargetsNeeded,
     cmake_regex_to_python,
     default_archiver,
     expand_list,
@@ -94,9 +94,9 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
             ctx.variables,
             target_property=ctx.target_property,
             require_current_target=True,
-            require_target_files=True,
+            require_targets=True,
         )
-    except (HeadTargetNeeded, TargetFilesNeeded):
+    except (HeadTargetNeeded, TargetsNeeded):
         return None
 
 
@@ -115,9 +115,9 @@ def _usage_requirement(
             ctx.variables,
             target_property=ctx.target_property,
             current_target=target_name,
-            require_target_files=True,
+            require_targets=True,
         )
-    except TargetFilesNeeded:
+    except TargetsNeeded:
         return None, None
     return own, _requirement_of_any_target(ctx, value)
 

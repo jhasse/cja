@@ -10,7 +10,8 @@ import pytest
 
 from cja.utils import (
     CompileLanguageNeeded,
-    TargetFilesNeeded,
+    TargetInfo,
+    TargetsNeeded,
     archive_filename_from_url,
     extract_archive,
     ipo_flag,
@@ -231,7 +232,7 @@ def test_strip_generator_expressions_if_only_evaluates_the_chosen_string() -> No
     doesn't matter."""
     assert (
         strip_generator_expressions(
-            "$<IF:1,a,$<TARGET_FILE:app>>", require_target_files=True
+            "$<IF:1,a,$<TARGET_FILE:app>>", require_targets=True
         )
         == "a"
     )
@@ -380,6 +381,89 @@ def test_strip_generator_expressions_genex_eval() -> None:
     assert evaluate("$<TARGET_GENEX_EVAL:lib,a,b>") == "a,b"
 
 
+_TARGETS = {
+    "app": TargetInfo("EXECUTABLE", "/b", "", "app", "", ""),
+    "slib": TargetInfo("STATIC_LIBRARY", "/b/archives", "lib", "slib", "", ".a"),
+    "ns::slib": TargetInfo("STATIC_LIBRARY", "/b/archives", "lib", "slib", "", ".a"),
+    "shlib": TargetInfo("SHARED_LIBRARY", "/b", "lib", "shlib", "_d", ".so"),
+    "modlib": TargetInfo("MODULE_LIBRARY", "/b", "lib", "modlib", "", ".so"),
+    "iface": TargetInfo("INTERFACE_LIBRARY"),
+    "custom": TargetInfo("UTILITY"),
+    "imp": TargetInfo("UNKNOWN"),
+}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<TARGET_EXISTS:slib>", "1"),
+        ("$<TARGET_EXISTS:ns::slib>", "1"),
+        ("$<TARGET_EXISTS:iface>", "1"),
+        ("$<TARGET_EXISTS:custom>", "1"),
+        ("$<TARGET_EXISTS:imp>", "1"),
+        ("$<TARGET_EXISTS:nope>", "0"),
+        ("$<TARGET_NAME_IF_EXISTS:ns::slib>", "ns::slib"),
+        ("$<TARGET_NAME_IF_EXISTS:nope>", ""),
+        ("$<TARGET_NAME:slib>", "slib"),
+        ("$<TARGET_POLICY:CMP0069>", "1"),
+        ("$<TARGET_FILE_NAME:slib>", "libslib.a"),
+        ("$<TARGET_FILE_NAME:ns::slib>", "libslib.a"),
+        ("$<TARGET_FILE_NAME:app>", "app"),
+        ("$<TARGET_FILE_NAME:shlib>", "libshlib_d.so"),
+        ("$<TARGET_FILE_BASE_NAME:shlib>", "shlib_d"),
+        ("$<TARGET_FILE_BASE_NAME:shlib,POSTFIX:EXCLUDE>", "shlib"),
+        ("$<TARGET_FILE_BASE_NAME:shlib,POSTFIX:INCLUDE>", "shlib_d"),
+        ("$<TARGET_FILE_PREFIX:shlib>", "lib"),
+        ("$<TARGET_FILE_PREFIX:app>", ""),
+        ("$<TARGET_FILE_SUFFIX:slib>", ".a"),
+        ("$<TARGET_LINKER_FILE:slib>", "/b/archives/libslib.a"),
+        ("$<TARGET_LINKER_FILE_DIR:slib>", "/b/archives"),
+        ("$<TARGET_LINKER_LIBRARY_FILE_NAME:slib>", "libslib.a"),
+        ("$<TARGET_LINKER_IMPORT_FILE:slib>", ""),
+        ("$<TARGET_IMPORT_FILE:shlib>", ""),
+        ("$<TARGET_SONAME_IMPORT_FILE:shlib>", ""),
+        # What doesn't have such a file
+        ("$<TARGET_FILE_NAME:iface>", ""),
+        ("$<TARGET_SONAME_FILE:slib>", ""),
+        ("$<TARGET_LINKER_FILE:modlib>", ""),
+        ("$<TARGET_FILE_NAME:nope>", ""),
+    ],
+)
+def test_strip_generator_expressions_targets(value: str, expected: str) -> None:
+    """Like in CMake 4.3"""
+    assert strip_generator_expressions(value, targets=_TARGETS) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("$<TARGET_LINKER_FILE:shlib>", "/b/libshlib_d.so"),
+        ("$<TARGET_LINKER_FILE_NAME:shlib>", "libshlib_d.so"),
+        ("$<TARGET_LINKER_LIBRARY_FILE:shlib>", "/b/libshlib_d.so"),
+        ("$<TARGET_SONAME_FILE:shlib>", "/b/libshlib_d.so"),
+        ("$<TARGET_SONAME_FILE_DIR:shlib>", "/b"),
+        ("$<TARGET_RUNTIME_DLLS:app>", ""),
+    ],
+)
+def test_strip_generator_expressions_shared_library_files(
+    monkeypatch: pytest.MonkeyPatch, value: str, expected: str
+) -> None:
+    """Without DLLs, a shared library is linked and loaded by its file."""
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    assert strip_generator_expressions(value, targets=_TARGETS) == expected
+
+
+def test_strip_generator_expressions_targets_needed() -> None:
+    """Whether a target exists and what its files are is only known once all
+    targets are."""
+    for value in ("$<TARGET_EXISTS:app>", "$<TARGET_FILE_NAME:app>"):
+        assert strip_generator_expressions(value) == ""
+        with pytest.raises(TargetsNeeded):
+            strip_generator_expressions(value, require_targets=True)
+
+
 def test_strip_generator_expressions_link_library() -> None:
     """$<LINK_LIBRARY:feature,...> links each library the way the feature says."""
     assert (
@@ -422,26 +506,26 @@ def test_strip_generator_expressions_target_file() -> None:
     assert strip_generator_expressions("$<TARGET_FILE:unknown>") == ""
 
 
-def test_strip_generator_expressions_require_target_files() -> None:
-    """With require_target_files, the file or directory of a target raises
-    TargetFilesNeeded while they aren't known, instead of being empty."""
+def test_strip_generator_expressions_require_targets() -> None:
+    """With require_targets, the file or directory of a target raises
+    TargetsNeeded while they aren't known, instead of being empty."""
     for value in ("$<TARGET_FILE:app>", "-I$<TARGET_FILE_DIR:app>/include"):
         assert strip_generator_expressions(value) in ("", "-I/include")
-        with pytest.raises(TargetFilesNeeded):
-            strip_generator_expressions(value, require_target_files=True)
+        with pytest.raises(TargetsNeeded):
+            strip_generator_expressions(value, require_targets=True)
     assert (
         strip_generator_expressions(
             "$<TARGET_FILE:app>",
             target_files={"app": "/b/app"},
             target_file_dirs={"app": "/b"},
-            require_target_files=True,
+            require_targets=True,
         )
         == "/b/app"
     )
     # Not if it isn't evaluated
     assert (
         strip_generator_expressions(
-            "$<$<BOOL:OFF>:$<TARGET_FILE:app>>", require_target_files=True
+            "$<$<BOOL:OFF>:$<TARGET_FILE:app>>", require_targets=True
         )
         == ""
     )
