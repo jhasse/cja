@@ -22,6 +22,7 @@ from .build_context import (
 )
 from .commands import evaluate_glob, glob_watch_dirs
 from .configurator import process_commands
+from .find_commands import find_library_affixes
 from .ninja_syntax import Writer, escape
 from .parser import Command
 from .syntax import Test
@@ -3793,6 +3794,9 @@ def configure(
     ctx.variables["CMAKE_SIZEOF_VOID_P"] = "8"
 
     # Platform library conventions used by Find modules (e.g. FindOpenSSL).
+    find_prefixes, find_suffixes = find_library_affixes(host_system)
+    ctx.variables.setdefault("CMAKE_FIND_LIBRARY_PREFIXES", ";".join(find_prefixes))
+    ctx.variables.setdefault("CMAKE_FIND_LIBRARY_SUFFIXES", ";".join(find_suffixes))
     if host_system == "Windows":
         ctx.variables.setdefault("CMAKE_STATIC_LIBRARY_SUFFIX", ".lib")
         ctx.variables.setdefault("CMAKE_SHARED_LIBRARY_SUFFIX", ".dll")

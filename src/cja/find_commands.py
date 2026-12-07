@@ -461,6 +461,30 @@ def handle_find_file(
             raise FileNotFoundError(f"Could not find file for: {', '.join(parsed.names)}")
 
 
+def find_library_affixes(system: str) -> tuple[list[str], list[str]]:
+    """CMake's CMAKE_FIND_LIBRARY_PREFIXES and CMAKE_FIND_LIBRARY_SUFFIXES of
+    a platform, in order of preference. On Windows they are those of clang
+    with a GNU-like command line."""
+    if system == "Darwin":
+        return ["lib"], [".tbd", ".dylib", ".so", ".a"]
+    if system == "Windows":
+        return ["lib", ""], [".dll.a", ".a", ".lib"]
+    return ["lib"], [".so", ".a"]
+
+
+def _library_prefixes(ctx: BuildContext) -> list[str]:
+    """Return the library file prefixes to try, in order of preference.
+
+    That's ``CMAKE_FIND_LIBRARY_PREFIXES``, which Find modules add to, or the
+    platform defaults without it.
+    """
+    configured = ctx.variables.get("CMAKE_FIND_LIBRARY_PREFIXES")
+    if configured is None or configured == UNDEFINED_VAR_SENTINEL:
+        return find_library_affixes(platform.system())[0]
+    # No prefix is one of them, so empty elements count.
+    return list(dict.fromkeys(split_unquoted_list_args(configured)))
+
+
 def _library_extensions(ctx: BuildContext) -> list[str]:
     """Return the library file suffixes to try, in order of preference.
 
@@ -470,16 +494,13 @@ def _library_extensions(ctx: BuildContext) -> list[str]:
     configured = ctx.variables.get("CMAKE_FIND_LIBRARY_SUFFIXES", "")
     if configured and configured != UNDEFINED_VAR_SENTINEL:
         return [s for s in split_unquoted_list_args(configured) if s]
-    if platform.system() == "Darwin":
-        return [".dylib", ".tbd", ".a"]
-    if platform.system() == "Windows":
-        return [".lib", ".dll.a", ".a"]
-    return [".so", ".a"]
+    return find_library_affixes(platform.system())[1]
 
 
 def _find_library_file(
     search_dirs: list[str],
     suffixes: list[str],
+    prefixes: list[str],
     extensions: list[str],
     name: str,
 ) -> str | None:
@@ -496,10 +517,10 @@ def _find_library_file(
     if name.startswith("lib") and name.endswith((".a", ".so", ".dylib")):
         lib_filenames.append(name)
     else:
-        for ext in extensions:
-            lib_filenames.append(f"lib{name}{ext}")
-            if platform.system() == "Windows":
-                lib_filenames.append(f"{name}{ext}")
+        # Like CMake, an earlier prefix is preferred over an earlier suffix.
+        for prefix in prefixes:
+            for ext in extensions:
+                lib_filenames.append(f"{prefix}{name}{ext}")
 
     for d in search_dirs:
         for suffix in [""] + suffixes:
@@ -536,20 +557,25 @@ def handle_find_library(
             if d not in search_dirs:
                 search_dirs.append(d)
 
+    prefixes = _library_prefixes(ctx)
     extensions = _library_extensions(ctx)
 
     found_lib: str | None = None
     if parsed.names_per_dir:
         for d in search_dirs:
             for name in parsed.names:
-                found_lib = _find_library_file([d], parsed.suffixes, extensions, name)
+                found_lib = _find_library_file(
+                    [d], parsed.suffixes, prefixes, extensions, name
+                )
                 if found_lib:
                     break
             if found_lib:
                 break
     else:
         for name in parsed.names:
-            found_lib = _find_library_file(search_dirs, parsed.suffixes, extensions, name)
+            found_lib = _find_library_file(
+                search_dirs, parsed.suffixes, prefixes, extensions, name
+            )
             if found_lib:
                 break
 
