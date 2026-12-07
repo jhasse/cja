@@ -796,6 +796,8 @@ def link_option_args(
     variables: dict[str, str],
     target_property: Callable[[str, str], str | None] | None = None,
     current_target: str | None = None,
+    target_file_dirs: dict[str, str] | None = None,
+    target_files: dict[str, str] | None = None,
 ) -> list[str]:
     """Turn LINK_OPTIONS entries into link command arguments, like CMake.
 
@@ -803,8 +805,9 @@ def link_option_args(
     are passed to the linker with ``-Wl,`` and repeated options are dropped
     (except within ``SHELL:`` groups).
 
-    ``target_property`` and ``current_target`` are for the generator
-    expressions in them, like for strip_generator_expressions().
+    ``target_property``, ``current_target``, ``target_file_dirs`` and
+    ``target_files`` are for the generator expressions in them, like for
+    strip_generator_expressions().
     """
     args: list[str] = []
     seen: set[str] = set()
@@ -812,6 +815,8 @@ def link_option_args(
         evaluated = strip_generator_expressions(
             option,
             variables,
+            target_file_dirs,
+            target_files,
             target_property=target_property,
             current_target=current_target,
         )

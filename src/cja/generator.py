@@ -832,6 +832,8 @@ def _evaluate_for_target(
     return strip_generator_expressions(
         value,
         variables,
+        ctx.target_file_dirs,
+        ctx.target_files,
         compile_language=compile_language,
         target_property=ctx.target_property,
         current_target=target_name,
@@ -984,7 +986,12 @@ def _dependency_link_options(
     return [
         _escape_flag(part)
         for part in link_option_args(
-            options, ctx.variables, ctx.target_property, target_name
+            options,
+            ctx.variables,
+            ctx.target_property,
+            target_name,
+            ctx.target_file_dirs,
+            ctx.target_files,
         )
     ]
 
@@ -1810,6 +1817,8 @@ def generate_ninja(
             k: _absolute_target_file(v) for k, v in target_file_dirs.items()
         }
         target_files_abs = {k: _absolute_target_file(v) for k, v in target_files.items()}
+        ctx.target_files = target_files_abs
+        ctx.target_file_dirs = target_file_dirs_abs
 
         def _built_target_file(name: str) -> str | None:
             """The ninja node of the file of a target that is built here, by

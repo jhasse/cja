@@ -277,6 +277,12 @@ class BuildContext:
     directories: list[Directory] = field(default_factory=list)
     # Number of ids generated for cmake_language(DEFER) so far
     deferred_call_ids: int = 0
+    # The absolute paths of the files of the targets and of their directories,
+    # by the names of the targets, for $<TARGET_FILE:...> and
+    # $<TARGET_FILE_DIR:...> in what targets are built with. Like in CMake,
+    # they're known once all targets are: the generator sets them.
+    target_files: dict[str, str] = field(default_factory=dict)
+    target_file_dirs: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.current_source_dir = self.source_dir
