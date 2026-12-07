@@ -37,6 +37,7 @@ from .targets import TARGET_PROPERTY_FIELDS, Executable, ImportedTarget, Library
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
     HeadTargetNeeded,
+    TargetFilesNeeded,
     cmake_regex_to_python,
     default_archiver,
     expand_list,
@@ -83,7 +84,8 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
 
     Returns None if it depends on the target, because of a
     $<TARGET_PROPERTY:prop>, which is about the one being built: it's kept as
-    it is then, for the generator to evaluate it for each of them.
+    it is then, for the generator to evaluate it for each of them. Also if it
+    needs the file of a target, which the generator knows.
     """
     try:
         return strip_generator_expressions(
@@ -91,25 +93,31 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
             ctx.variables,
             target_property=ctx.target_property,
             require_current_target=True,
+            require_target_files=True,
         )
-    except HeadTargetNeeded:
+    except (HeadTargetNeeded, TargetFilesNeeded):
         return None
 
 
 def _usage_requirement(
     ctx: BuildContext, value: str, target_name: str
-) -> tuple[str, str | None]:
+) -> tuple[str | None, str | None]:
     """Evaluate the generator expressions in a usage requirement of a target.
 
     Returns what the target itself gets from it and what the targets using it
-    get, see _requirement_of_any_target().
+    get, see _requirement_of_any_target(). What the target gets is None too
+    if it needs the file of a target.
     """
-    own = strip_generator_expressions(
-        value,
-        ctx.variables,
-        target_property=ctx.target_property,
-        current_target=target_name,
-    )
+    try:
+        own = strip_generator_expressions(
+            value,
+            ctx.variables,
+            target_property=ctx.target_property,
+            current_target=target_name,
+            require_target_files=True,
+        )
+    except TargetFilesNeeded:
+        return None, None
     return own, _requirement_of_any_target(ctx, value)
 
 
@@ -460,7 +468,9 @@ def handle_target_link_libraries(
                 raw = arg
                 interface: str | None = arg
                 if "$<" in arg:
-                    arg, interface = _usage_requirement(ctx, raw, target_name)
+                    own, interface = _usage_requirement(ctx, raw, target_name)
+                    # Evaluated by the generator otherwise
+                    arg = raw if own is None else own
                 parts = [p for p in arg.split(";") if p]
                 lib = ctx.get_library(target_name)
                 if lib:
@@ -510,16 +520,18 @@ def handle_target_link_directories(
             else:
                 # Evaluate generator expressions and resolve relative paths
                 expanded, interface = _usage_requirement(ctx, arg, target_name)
-                if "$<" in expanded:
+                if expanded is not None and "$<" in expanded:
                     ctx.print_warning(
                         f"generator expressions in target_link_directories are not yet supported: {arg}",
                         cmd.line,
                     )
-                directories = (
-                    [resolve_cmake_path(expanded, ctx.current_source_dir)]
-                    if expanded
-                    else []
-                )
+                if expanded is None:
+                    # Evaluated by the generator
+                    directories = [_unevaluated_directory(ctx, arg)]
+                elif expanded:
+                    directories = [resolve_cmake_path(expanded, ctx.current_source_dir)]
+                else:
+                    directories = []
                 if visibility != "INTERFACE":
                     target_dirs.extend(directories)
                 if visibility != "PRIVATE":
@@ -671,14 +683,20 @@ def handle_target_include_directories(
             else:
                 # Evaluate generator expressions and resolve relative paths
                 expanded, interface = _usage_requirement(ctx, arg, target_name)
-                if "$<" in expanded and not _is_supported_include_dir_genex(
-                    expanded
+                if (
+                    expanded is not None
+                    and "$<" in expanded
+                    and not _is_supported_include_dir_genex(expanded)
                 ):
                     ctx.print_warning(
                         f"generator expressions in target_include_directories are not yet supported: {arg}",
                         cmd.line,
                     )
                 pieces: list[str] = []
+                if expanded is None:
+                    # Evaluated by the generator
+                    pieces.append(_unevaluated_directory(ctx, arg))
+                    expanded = ""
                 for piece in expanded.split(";"):
                     piece = piece.strip()
                     if not piece:
@@ -737,14 +755,20 @@ def handle_target_compile_definitions(
             else:
                 # Evaluate generator expressions and resolve relative paths
                 expanded, interface = _usage_requirement(ctx, arg, target_name)
-                if "$<" in expanded:
-                    ctx.print_warning(
-                        f"generator expressions in target_compile_definitions are not yet supported: {arg}",
-                        cmd.line,
-                    )
-                # A generator expression may stand for a list of definitions.
-                # Each one may have spaces, e.g. in the value of a string.
-                definitions = [d for d in expanded.split(";") if d]
+                if expanded is None:
+                    # Evaluated by the generator, which splits it into the
+                    # definitions that it stands for
+                    definitions = [arg]
+                else:
+                    if "$<" in expanded:
+                        ctx.print_warning(
+                            f"generator expressions in target_compile_definitions are not yet supported: {arg}",
+                            cmd.line,
+                        )
+                    # A generator expression may stand for a list of
+                    # definitions. Each one may have spaces, e.g. in the value
+                    # of a string.
+                    definitions = [d for d in expanded.split(";") if d]
                 check_lone_dash_d(ctx, cmd, definitions, strict)
                 # Like in CMake, a leading -D is removed, and what's empty
                 # then is ignored.

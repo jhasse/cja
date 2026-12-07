@@ -1819,6 +1819,13 @@ def generate_ninja(
         target_files_abs = {k: _absolute_target_file(v) for k, v in target_files.items()}
         ctx.target_files = target_files_abs
         ctx.target_file_dirs = target_file_dirs_abs
+        # The ninja nodes of the files of the targets built here, by their
+        # absolute paths, for a $<TARGET_FILE:...> among the link libraries
+        built_target_files = {
+            target_files_abs[target.name]: target_files[target.name]
+            for target in (*ctx.executables, *ctx.libraries)
+            if target.name in target_files
+        }
 
         def _built_target_file(name: str) -> str | None:
             """The ninja node of the file of a target that is built here, by
@@ -2183,6 +2190,10 @@ def generate_ninja(
                 if lib_name in object_lib_objects:
                     # Object library: add object files directly
                     link_inputs.extend(object_lib_objects[lib_name])
+                elif lib_name in built_target_files:
+                    # Like CMake, the file of a target among the libraries,
+                    # e.g. from $<TARGET_FILE:...>, is built before linking.
+                    link_inputs.append(built_target_files[lib_name])
                 elif lib_name in lib_outputs:
                     # Static or shared library: add its output
                     link_inputs.append(lib_outputs[lib_name])

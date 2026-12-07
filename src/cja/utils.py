@@ -539,6 +539,11 @@ class CompileLanguageNeeded(Exception):
     """A generator expression is about the language being compiled, which isn't known."""
 
 
+class TargetFilesNeeded(Exception):
+    """A generator expression is about the file of a target, which isn't known
+    yet: like in CMake, it's evaluated once all targets are."""
+
+
 def strip_generator_expressions(
     value: str,
     variables: dict[str, str] | None = None,
@@ -551,6 +556,7 @@ def strip_generator_expressions(
     require_current_target: bool = False,
     require_compile_language: bool = False,
     target_file_uses: list[str] | None = None,
+    require_target_files: bool = False,
 ) -> str:
     """Strip or evaluate common CMake generator expressions.
 
@@ -567,6 +573,10 @@ def strip_generator_expressions(
     ``target_file_uses`` gets the names of the targets that a
     ``$<TARGET_FILE:tgt>`` is evaluated for: like in CMake, what uses the file
     of a target depends on that target.
+
+    Without ``target_files`` and ``target_file_dirs``, ``$<TARGET_FILE:tgt>``
+    and ``$<TARGET_FILE_DIR:tgt>`` are empty, or with ``require_target_files``
+    they raise TargetFilesNeeded.
 
     ``compile_language`` is the language being compiled (e.g. ``"C"``,
     ``"CXX"``, ``"ASM"``).  When provided, ``$<COMPILE_LANGUAGE:LANG[,...]>``
@@ -695,11 +705,15 @@ def strip_generator_expressions(
             return "1" if current and current in platforms else "0"
         if content.startswith("TARGET_FILE_DIR:"):
             target_name = expand_text(content[len("TARGET_FILE_DIR:") :])
+            if target_file_dirs is None and require_target_files:
+                raise TargetFilesNeeded
             if target_file_dirs and target_name in target_file_dirs:
                 return target_file_dirs[target_name]
             return ""
         if content.startswith("TARGET_FILE:"):
             target_name = expand_text(content[len("TARGET_FILE:") :])
+            if target_files is None and require_target_files:
+                raise TargetFilesNeeded
             if target_files and target_name in target_files:
                 if target_file_uses is not None and target_name not in target_file_uses:
                     target_file_uses.append(target_name)

@@ -10,6 +10,7 @@ import pytest
 
 from cja.utils import (
     CompileLanguageNeeded,
+    TargetFilesNeeded,
     archive_filename_from_url,
     extract_archive,
     ipo_flag,
@@ -242,6 +243,31 @@ def test_strip_generator_expressions_target_file() -> None:
         == "$builddir/libmylib.a"
     )
     assert strip_generator_expressions("$<TARGET_FILE:unknown>") == ""
+
+
+def test_strip_generator_expressions_require_target_files() -> None:
+    """With require_target_files, the file or directory of a target raises
+    TargetFilesNeeded while they aren't known, instead of being empty."""
+    for value in ("$<TARGET_FILE:app>", "-I$<TARGET_FILE_DIR:app>/include"):
+        assert strip_generator_expressions(value) in ("", "-I/include")
+        with pytest.raises(TargetFilesNeeded):
+            strip_generator_expressions(value, require_target_files=True)
+    assert (
+        strip_generator_expressions(
+            "$<TARGET_FILE:app>",
+            target_files={"app": "/b/app"},
+            target_file_dirs={"app": "/b"},
+            require_target_files=True,
+        )
+        == "/b/app"
+    )
+    # Not if it isn't evaluated
+    assert (
+        strip_generator_expressions(
+            "$<$<BOOL:OFF>:$<TARGET_FILE:app>>", require_target_files=True
+        )
+        == ""
+    )
 
 
 def test_strip_generator_expressions_target_file_uses() -> None:

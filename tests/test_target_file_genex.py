@@ -5,6 +5,8 @@ import platform
 import re
 from pathlib import Path
 
+import pytest
+
 from cja.generator import configure
 
 EXE_EXT = ".exe" if platform.system() == "Windows" else ""
@@ -77,3 +79,76 @@ def test_link_options(tmp_path: Path) -> None:
 
     libs = _flags(ninja, f"$builddir/app{EXE_EXT}", "libs")
     assert f"-Wl,--version-script={(tmp_path / 'build').as_posix()}/x" in libs
+
+
+def test_compile_definitions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """They're evaluated once all targets are known, also those that a library
+    passes on to the targets using it."""
+    ninja = _configure(
+        tmp_path,
+        "add_executable(tool main.c)\n"
+        "add_executable(imported IMPORTED)\n"
+        'set_target_properties(imported PROPERTIES IMPORTED_LOCATION "/opt/imported")\n'
+        "add_library(lib STATIC lib.c)\n"
+        "target_compile_definitions(lib\n"
+        '    PRIVATE OWN="$<TARGET_FILE:tool>"\n'
+        '    INTERFACE USED="$<TARGET_FILE:lib>"\n'
+        '    PUBLIC -DBOTH="$<TARGET_FILE:imported>")\n'
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE lib)\n"
+        "target_compile_definitions(app PRIVATE\n"
+        '    "$<JOIN:FIRST=$<TARGET_FILE:tool>;SECOND,;>")\n',
+    )
+
+    build = (tmp_path / "build").as_posix()
+    tool = f'\\"{build}/tool{EXE_EXT}\\"'
+    lib_flags = _flags(ninja, "$builddir/lib_lib.o", "cflags")
+    assert f"-DOWN={tool}" in lib_flags
+    assert '-DBOTH=\\"/opt/imported\\"' in lib_flags
+    assert "-DUSED" not in lib_flags
+    app_flags = _flags(ninja, "$builddir/app_main.o", "cflags")
+    assert f'-DUSED=\\"{build}/liblib{LIB_EXT}\\"' in app_flags
+    assert '-DBOTH=\\"/opt/imported\\"' in app_flags
+    assert "-DOWN" not in app_flags
+    # A generator expression may stand for several definitions.
+    assert f"-DFIRST={build}/tool{EXE_EXT} -DSECOND" in app_flags
+    assert "not yet supported" not in capsys.readouterr().err
+
+
+def test_include_and_link_directories(tmp_path: Path) -> None:
+    ninja = _configure(
+        tmp_path,
+        "add_library(generated STATIC lib.c)\n"
+        "set_target_properties(generated PROPERTIES ARCHIVE_OUTPUT_DIRECTORY gen)\n"
+        "add_library(lib STATIC lib.c)\n"
+        "target_include_directories(lib PUBLIC $<TARGET_FILE_DIR:generated>)\n"
+        "target_link_directories(lib INTERFACE $<TARGET_FILE_DIR:generated>/sub)\n"
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE lib)\n",
+    )
+
+    assert "-Ibuild/gen" in _flags(ninja, "$builddir/lib_lib.o", "cflags")
+    assert "-Ibuild/gen" in _flags(ninja, "$builddir/app_main.o", "cflags")
+    assert "-Lbuild/gen/sub" in _flags(ninja, f"$builddir/app{EXE_EXT}", "libs")
+
+
+def test_link_libraries(tmp_path: Path) -> None:
+    """Like in CMake, the file of a target among the link libraries is built
+    before linking, also when it's what a library passes on."""
+    ninja = _configure(
+        tmp_path,
+        "add_library(lib STATIC lib.c)\n"
+        "set_target_properties(lib PROPERTIES ARCHIVE_OUTPUT_DIRECTORY libs)\n"
+        "add_library(wrapper INTERFACE)\n"
+        "target_link_libraries(wrapper INTERFACE $<TARGET_FILE:lib>)\n"
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE $<TARGET_FILE:lib>)\n"
+        "add_executable(user main.c)\n"
+        "target_link_libraries(user PRIVATE wrapper)\n",
+    )
+
+    archive = f"$builddir/libs/liblib{LIB_EXT}"
+    assert archive in _edge(ninja, f"$builddir/app{EXE_EXT}").split(" || ")[0]
+    assert archive in _edge(ninja, f"$builddir/user{EXE_EXT}").split(" || ")[0]
