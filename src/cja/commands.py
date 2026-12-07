@@ -2835,8 +2835,9 @@ def handle_cmake_parse_arguments(
         ctx.variables[f"{prefix}_{opt}"] = "FALSE"
     for key in one_value + multi_value:
         ctx.variables[f"{prefix}_{key}"] = UNDEFINED_VAR_SENTINEL
-    ctx.variables[f"{prefix}_UNPARSED_ARGUMENTS"] = ""
-    ctx.variables[f"{prefix}_KEYWORDS_MISSING_VALUES"] = ""
+    # Like in CMake, these are only defined if there's something to list.
+    ctx.variables[f"{prefix}_UNPARSED_ARGUMENTS"] = UNDEFINED_VAR_SENTINEL
+    ctx.variables[f"{prefix}_KEYWORDS_MISSING_VALUES"] = UNDEFINED_VAR_SENTINEL
 
     def join(elements: list[str]) -> str:
         """The list of several arguments. With PARSE_ARGV, each of them is one

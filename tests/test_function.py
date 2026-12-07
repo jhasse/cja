@@ -190,8 +190,8 @@ def test_cmake_parse_arguments() -> None:
     assert ctx.variables["MY_MODE"] == "FAST"
     assert ctx.variables["MY_SOURCES"] == "a.cpp;b.cpp;EXTRA"
     assert ctx.variables["MY_DEPS"] == "x;y"
-    assert ctx.variables["MY_UNPARSED_ARGUMENTS"] == ""
-    assert ctx.variables["MY_KEYWORDS_MISSING_VALUES"] == ""
+    assert ctx.normal_variable("MY_UNPARSED_ARGUMENTS") is None
+    assert ctx.normal_variable("MY_KEYWORDS_MISSING_VALUES") is None
 
 
 def test_cmake_parse_arguments_unparsed_and_missing() -> None:
@@ -422,7 +422,7 @@ parse_argv("" x ONE "" MULTI "" a)
     assert ctx.variables["QUOTED_UNPARSED_ARGUMENTS"] == "[x]"
     assert ctx.variables["QUOTED_ONE"] == "[y]"
     assert ctx.variables["QUOTED_MULTI"] == "[a;b;c]"
-    assert ctx.variables.get("QUOTED_KEYWORDS_MISSING_VALUES", "[]") == "[]"
+    assert "QUOTED_KEYWORDS_MISSING_VALUES" not in ctx.variables
     assert ctx.variables["FORWARDED_MULTI"] == "[a]"
     assert ctx.variables["FORWARDED_KEYWORDS_MISSING_VALUES"] == "[ONE]"
     assert "ONLY_EMPTY_ONE" not in ctx.variables
@@ -431,7 +431,61 @@ parse_argv("" x ONE "" MULTI "" a)
     assert ctx.variables["ARGV_UNPARSED_ARGUMENTS"] == "[;x]"
     assert ctx.variables["ARGV_ONE"] == "[]"
     assert ctx.variables["ARGV_MULTI"] == "[;a]"
-    assert ctx.variables.get("ARGV_KEYWORDS_MISSING_VALUES", "[]") == "[]"
+    assert "ARGV_KEYWORDS_MISSING_VALUES" not in ctx.variables
+
+
+def test_cmake_parse_arguments_nothing_unparsed_or_missing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Like in CMake, UNPARSED_ARGUMENTS and KEYWORDS_MISSING_VALUES aren't
+    defined without anything to list, also if there are variables of these
+    names already. Using them is fine with --strict."""
+    from cja.parser import parse
+
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    process_commands(
+        parse(
+            r"""
+macro(report prefix)
+  foreach(name UNPARSED_ARGUMENTS KEYWORDS_MISSING_VALUES)
+    if(DEFINED ARG_${name})
+      set(${prefix}_${name} "[${ARG_${name}}]" PARENT_SCOPE)
+    endif()
+  endforeach()
+  set(${prefix}_USED "[${ARG_UNPARSED_ARGUMENTS}][${ARG_KEYWORDS_MISSING_VALUES}]" PARENT_SCOPE)
+endmacro()
+function(classic prefix)
+  set(ARG_UNPARSED_ARGUMENTS before)
+  set(ARG_KEYWORDS_MISSING_VALUES before)
+  cmake_parse_arguments(ARG "OPT" "ONE" "MULTI" ${ARGN})
+  report(${prefix})
+endfunction()
+classic(NOTHING)
+classic(RECOGNIZED OPT ONE x MULTI a b)
+classic(UNPARSED x ONE y)
+classic(MISSING ONE)
+function(parse_argv)
+  set(ARG_UNPARSED_ARGUMENTS before)
+  set(ARG_KEYWORDS_MISSING_VALUES before)
+  cmake_parse_arguments(PARSE_ARGV 0 ARG "OPT" "ONE" "MULTI")
+  report(ARGV)
+endfunction()
+parse_argv(OPT ONE x MULTI a b)
+"""
+        ),
+        ctx,
+        strict=True,
+    )
+
+    for prefix in ("NOTHING", "RECOGNIZED", "ARGV"):
+        assert f"{prefix}_UNPARSED_ARGUMENTS" not in ctx.variables
+        assert f"{prefix}_KEYWORDS_MISSING_VALUES" not in ctx.variables
+        assert ctx.variables[f"{prefix}_USED"] == "[][]"
+    assert ctx.variables["UNPARSED_UNPARSED_ARGUMENTS"] == "[x]"
+    assert "UNPARSED_KEYWORDS_MISSING_VALUES" not in ctx.variables
+    assert "MISSING_UNPARSED_ARGUMENTS" not in ctx.variables
+    assert ctx.variables["MISSING_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+    assert "undefined variable" not in capsys.readouterr().out
 
 
 def test_cmake_parse_arguments_missing_options_list() -> None:
