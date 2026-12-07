@@ -845,7 +845,11 @@ def _evaluate_for_target(
 
 
 def _evaluate_list_for_target(
-    ctx: BuildContext, value: str, target_name: str
+    ctx: BuildContext,
+    value: str,
+    target_name: str,
+    compile_language: str | None = None,
+    require_compile_language: bool = False,
 ) -> list[str]:
     """The elements that a usage requirement stands for.
 
@@ -854,7 +858,14 @@ def _evaluate_list_for_target(
     """
     if "$<" not in value:
         return [value]
-    evaluated = _evaluate_for_target(ctx, value, target_name, ctx.variables)
+    evaluated = _evaluate_for_target(
+        ctx,
+        value,
+        target_name,
+        ctx.variables,
+        compile_language,
+        require_compile_language,
+    )
     return [item for item in evaluated.split(";") if item]
 
 
@@ -907,16 +918,32 @@ def _compile_option_flags(ctx: BuildContext, option: str, target_name: str) -> l
 
 
 def _compile_definition_flags(
-    ctx: BuildContext, definition: str, target_name: str
+    ctx: BuildContext,
+    definition: str,
+    target_name: str,
+    language: str | None = None,
+    language_dependent: list[str] | None = None,
 ) -> list[str]:
     """The -D flags for a compile definition that a target is built with.
 
     Like in CMake, a leading -D of the definition is removed. What's empty
     then is ignored.
+
+    Without the ``language`` of the source being compiled, a definition that
+    depends on it is left out and added to ``language_dependent``, for
+    _language_compile_flags().
     """
+    try:
+        definitions = _evaluate_list_for_target(
+            ctx, definition, target_name, language, language is None
+        )
+    except CompileLanguageNeeded:
+        if language_dependent is not None:
+            language_dependent.append(definition)
+        return []
     return [
         _format_compile_definition_flag(name)
-        for d in _evaluate_list_for_target(ctx, definition, target_name)
+        for d in definitions
         if (name := d.removeprefix("-D"))
     ]
 
@@ -2599,9 +2626,19 @@ def generate_ninja(
             base_flags: list[str],
             raw_options: list[str],
             language: str,
+            raw_definitions: list[str],
         ) -> list[str]:
-            """Target compile flags for sources of the given language."""
+            """Target compile flags for sources of the given language.
+
+            ``raw_definitions`` are the compile definitions that depend on it.
+            """
             flags = list(base_flags)
+            for definition in raw_definitions:
+                for flag in _compile_definition_flags(
+                    ctx, definition, target_name, language
+                ):
+                    if flag not in flags:
+                        flags.append(flag)
             own_options: set[str] = set()
             for option in raw_options:
                 opt = _evaluate_for_target(
@@ -2668,6 +2705,7 @@ def generate_ninja(
             base_flags: list[str],
             raw_options: list[str],
             order_only: list[str],
+            raw_definitions: list[str],
         ) -> dict[str, tuple[list[str], str]]:
             """Write cmake_pch.h/.hxx for a target and emit rules to precompile them.
 
@@ -2714,7 +2752,7 @@ def generate_ninja(
                 pch_node = f"{header_node}.gch"
                 register_output(pch_node, target.defined_file, target.defined_line)
                 pch_flags = _language_compile_flags(
-                    target.name, base_flags, raw_options, language
+                    target.name, base_flags, raw_options, language, raw_definitions
                 )
                 n.build(
                     pch_node,
@@ -2764,12 +2802,16 @@ def generate_ninja(
                 lib_compile_flags.append("-fPIC")
             for option in dir_compile_options:
                 lib_compile_flags.extend(_compile_option_flags(ctx, option, lib.name))
+            # Those that depend on the language are added for each source.
+            lib_definitions_raw: list[str] = []
             for definition in [
                 *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
                 *lib.compile_definitions,
             ]:
                 lib_compile_flags.extend(
-                    _compile_definition_flags(ctx, definition, lib.name)
+                    _compile_definition_flags(
+                        ctx, definition, lib.name, language_dependent=lib_definitions_raw
+                    )
                 )
             # Raw compile_options are kept for per-source evaluation so that
             # $<COMPILE_LANGUAGE:...> can be evaluated against each source's
@@ -2823,7 +2865,10 @@ def generate_ninja(
                             flag
                             for definition in dep_lib.public_compile_definitions
                             for flag in _compile_definition_flags(
-                                ctx, definition, lib.name
+                                ctx,
+                                definition,
+                                lib.name,
+                                language_dependent=lib_definitions_raw,
                             )
                         ),
                     ]:
@@ -2886,6 +2931,7 @@ def generate_ninja(
                 lib_compile_flags,
                 lib_compile_options_raw,
                 lib_order_only,
+                lib_definitions_raw,
             )
 
             resolved_sources = [_resolve_source(s, lib) for s in compileable_sources]
@@ -2915,14 +2961,20 @@ def generate_ninja(
                 ).get(abs_source)
 
                 source_compile_flags = _language_compile_flags(
-                    lib.name, lib_compile_flags, lib_compile_options_raw, source_language
+                    lib.name,
+                    lib_compile_flags,
+                    lib_compile_options_raw,
+                    source_language,
+                    lib_definitions_raw,
                 )
                 source_depends = []
 
                 if file_props:
                     for definition in file_props.compile_definitions:
                         source_compile_flags.extend(
-                            _compile_definition_flags(ctx, definition, lib.name)
+                            _compile_definition_flags(
+                                ctx, definition, lib.name, source_language
+                            )
                         )
                     for inc_dir in file_props.include_directories:
                         source_compile_flags.append(
@@ -3103,12 +3155,16 @@ def generate_ninja(
                 compile_flags.append(runtime_flag)
             for option in dir_compile_options:
                 compile_flags.extend(_compile_option_flags(ctx, option, exe.name))
+            # Those that depend on the language are added for each source.
+            exe_definitions_raw: list[str] = []
             for definition in [
                 *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
                 *exe.compile_definitions,
             ]:
                 compile_flags.extend(
-                    _compile_definition_flags(ctx, definition, exe.name)
+                    _compile_definition_flags(
+                        ctx, definition, exe.name, language_dependent=exe_definitions_raw
+                    )
                 )
             # Keep raw compile_options so $<COMPILE_LANGUAGE:...> can be
             # evaluated per source.  The target-level strip drops them.
@@ -3156,7 +3212,10 @@ def generate_ninja(
                     # Check for public compile definitions from linked libraries
                     for definition in linked_lib.public_compile_definitions:
                         for def_flag in _compile_definition_flags(
-                            ctx, definition, exe.name
+                            ctx,
+                            definition,
+                            exe.name,
+                            language_dependent=exe_definitions_raw,
                         ):
                             if def_flag not in compile_flags:
                                 compile_flags.append(def_flag)
@@ -3229,6 +3288,7 @@ def generate_ninja(
                 compile_flags,
                 exe_compile_options_raw,
                 exe_order_only,
+                exe_definitions_raw,
             )
 
             resolved_sources = [_resolve_source(s, exe) for s in compileable_sources]
@@ -3258,14 +3318,20 @@ def generate_ninja(
                 ).get(abs_source)
 
                 source_compile_flags = _language_compile_flags(
-                    exe.name, compile_flags, exe_compile_options_raw, source_language
+                    exe.name,
+                    compile_flags,
+                    exe_compile_options_raw,
+                    source_language,
+                    exe_definitions_raw,
                 )
                 source_depends = []
 
                 if file_props:
                     for definition in file_props.compile_definitions:
                         source_compile_flags.extend(
-                            _compile_definition_flags(ctx, definition, exe.name)
+                            _compile_definition_flags(
+                                ctx, definition, exe.name, source_language
+                            )
                         )
                     for inc_dir in file_props.include_directories:
                         source_compile_flags.append(

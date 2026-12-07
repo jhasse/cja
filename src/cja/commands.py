@@ -37,6 +37,7 @@ from .syntax import (
 from .targets import TARGET_PROPERTY_FIELDS, Executable, ImportedTarget, Library
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
+    CompileLanguageNeeded,
     HeadTargetNeeded,
     TargetsNeeded,
     cmake_regex_to_python,
@@ -86,7 +87,8 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
     Returns None if it depends on the target, because of a
     $<TARGET_PROPERTY:prop>, which is about the one being built: it's kept as
     it is then, for the generator to evaluate it for each of them. Also if it
-    needs the file of a target, which the generator knows.
+    needs to know all targets or the language being compiled, which the
+    generator does.
     """
     try:
         return strip_generator_expressions(
@@ -95,8 +97,9 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
             target_property=ctx.target_property,
             require_current_target=True,
             require_targets=True,
+            require_compile_language=True,
         )
-    except (HeadTargetNeeded, TargetsNeeded):
+    except (HeadTargetNeeded, TargetsNeeded, CompileLanguageNeeded):
         return None
 
 
@@ -107,7 +110,7 @@ def _usage_requirement(
 
     Returns what the target itself gets from it and what the targets using it
     get, see _requirement_of_any_target(). What the target gets is None too
-    if it needs the file of a target.
+    if it needs to know all targets or the language being compiled.
     """
     try:
         own = strip_generator_expressions(
@@ -116,8 +119,9 @@ def _usage_requirement(
             target_property=ctx.target_property,
             current_target=target_name,
             require_targets=True,
+            require_compile_language=True,
         )
-    except TargetsNeeded:
+    except (TargetsNeeded, CompileLanguageNeeded):
         return None, None
     return own, _requirement_of_any_target(ctx, value)
 

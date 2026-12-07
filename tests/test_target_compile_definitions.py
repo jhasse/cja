@@ -149,6 +149,48 @@ def test_target_compile_definitions_if_genex(tmp_path: Path) -> None:
     assert not any("BUILD" in flag for flag in definitions[:-2])
 
 
+def test_compile_definitions_for_a_language(tmp_path: Path) -> None:
+    """Like in CMake, a definition that depends on the language is evaluated
+    for each source: also of the directory, of a library that's linked and
+    of a source file."""
+    import re
+
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.15)\n"
+        "project(LanguageTest C CXX)\n"
+        "add_compile_definitions($<$<COMPILE_LANGUAGE:C>:DIR_C>)\n"
+        "add_library(lib STATIC lib.c)\n"
+        "target_compile_definitions(lib\n"
+        "    INTERFACE $<$<COMPILE_LANGUAGE:CXX>:USED_CXX>)\n"
+        "add_executable(app main.c other.cpp)\n"
+        "target_link_libraries(app PRIVATE lib)\n"
+        "target_compile_definitions(app PRIVATE\n"
+        "    $<$<COMPILE_LANGUAGE:CXX>:OWN_CXX>\n"
+        "    $<$<NOT:$<COMPILE_LANGUAGE:CXX>>:OWN_NOT_CXX>\n"
+        "    $<$<COMPILE_LANG_AND_ID:C,${CMAKE_C_COMPILER_ID}>:C_AND_ID>)\n"
+        "set_source_files_properties(other.cpp PROPERTIES\n"
+        "    COMPILE_DEFINITIONS $<$<COMPILE_LANGUAGE:CXX>:FILE_CXX>)\n"
+    )
+    for name in ("lib.c", "main.c", "other.cpp"):
+        (tmp_path / name).write_text("int f(void);\n")
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    ninja = re.sub(r"\$\n\s*", "", (tmp_path / "build.ninja").read_text())
+    lines = ninja.splitlines()
+
+    def definitions(source: str) -> list[str]:
+        index = next(i for i, line in enumerate(lines) if line.endswith(f" {source}"))
+        cflags = lines[index + 1].removeprefix("  cflags = ")
+        return [flag for flag in cflags.split() if flag.startswith("-D")]
+
+    assert definitions("main.c")[-3:] == ["-DDIR_C", "-DOWN_NOT_CXX", "-DC_AND_ID"]
+    assert definitions("other.cpp")[-3:] == ["-DOWN_CXX", "-DUSED_CXX", "-DFILE_CXX"]
+    assert definitions("lib.c")[-1:] == ["-DDIR_C"]
+
+
 def test_target_compile_definitions_genex_space_separated_values(tmp_path: Path) -> None:
     """Space-separated genex values should emit separate -D flags."""
     ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
