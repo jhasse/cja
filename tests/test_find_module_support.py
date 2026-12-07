@@ -66,6 +66,42 @@ def test_file_strings_regex_sets_match_variables(tmp_path: Path) -> None:
     assert ctx.variables["CMAKE_MATCH_COUNT"] == "1"
 
 
+def test_file_strings_regex_match_variables_of_the_last_match(tmp_path: Path) -> None:
+    """Like in CMake, the match variables are those of the last string that
+    matches: the count is the number of its last group that matched
+    something, and the groups of the strings before are emptied."""
+    f = tmp_path / "f.txt"
+    f.write_text("alpha 1.2\nbeta\ngamma 3\n")
+    ctx = _ctx(tmp_path)
+
+    regex = r"([a-z]+) ([0-9])(\.([0-9]))?"
+    _run(ctx, ("file", ["STRINGS", str(f), "OUT", "REGEX", regex]))
+
+    assert ctx.variables["OUT"] == "alpha 1.2;gamma 3"
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "2"
+    assert ctx.variables["CMAKE_MATCH_0"] == "gamma 3"
+    assert ctx.variables["CMAKE_MATCH_1"] == "gamma"
+    assert ctx.variables["CMAKE_MATCH_2"] == "3"
+    assert ctx.variables["CMAKE_MATCH_3"] == ""
+    assert ctx.variables["CMAKE_MATCH_4"] == ""
+
+
+def test_file_strings_regex_without_match_keeps_match_variables(tmp_path: Path) -> None:
+    f = tmp_path / "f.txt"
+    f.write_text("alpha\n")
+    ctx = _ctx(tmp_path)
+
+    _run(
+        ctx,
+        ("string", ["REGEX", "MATCH", "(a)", "_", "a"]),
+        ("file", ["STRINGS", str(f), "OUT", "REGEX", "nomatch"]),
+    )
+
+    assert ctx.variables["OUT"] == ""
+    assert ctx.variables["CMAKE_MATCH_COUNT"] == "1"
+    assert ctx.variables["CMAKE_MATCH_1"] == "a"
+
+
 def test_file_strings_limit_count(tmp_path: Path) -> None:
     f = tmp_path / "f.txt"
     f.write_text("a\nb\nc\n")

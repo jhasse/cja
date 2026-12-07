@@ -4010,11 +4010,11 @@ def _read_file_strings(
     limit_input: int,
     limit_output: int,
     newline_consume: bool,
-) -> tuple[list[str], re.Match[str] | None]:
+) -> tuple[list[str], list[re.Match[str]]]:
     """Extract the text strings of a file for ``file(STRINGS)``.
 
     Lines are the strings; binary (control) characters end a string just like
-    a newline does.  Returns the strings and the match of the last string that
+    a newline does.  Returns the strings and the matches of the strings that
     satisfied ``regex`` (if any).
     """
     data = path.read_bytes()
@@ -4025,7 +4025,7 @@ def _read_file_strings(
     separators = r"[\x00-\x08\x0b-\x1f\x7f]+" if newline_consume else r"[\x00-\x08\x0a-\x1f\x7f]+"
 
     strings: list[str] = []
-    last_match: re.Match[str] | None = None
+    matches: list[re.Match[str]] = []
     output_length = 0
     for piece in re.split(separators, text):
         if not piece:
@@ -4039,14 +4039,14 @@ def _read_file_strings(
                 match = regex.search(chunk)
                 if match is None:
                     continue
-                last_match = match
+                matches.append(match)
             if limit_output > 0 and output_length + len(chunk) > limit_output:
-                return strings, last_match
+                return strings, matches
             strings.append(chunk)
             output_length += len(chunk)
             if 0 < limit_count <= len(strings):
-                return strings, last_match
-    return strings, last_match
+                return strings, matches
+    return strings, matches
 
 
 def handle_file(
@@ -4144,9 +4144,9 @@ def handle_file(
                     i += 1
 
             strings: list[str] = []
-            last_match: re.Match[str] | None = None
+            matches: list[re.Match[str]] = []
             if Path(filename).is_file():
-                strings, last_match = _read_file_strings(
+                strings, matches = _read_file_strings(
                     Path(filename),
                     regex=(
                         re.compile(cmake_regex_to_python(regex_pattern))
@@ -4162,14 +4162,10 @@ def handle_file(
                 )
             ctx.variables[var_name] = ";".join(strings)
 
-            if last_match is not None:
-                # CMP0159 NEW: REGEX updates the CMAKE_MATCH_<n> variables.
-                ctx.variables["CMAKE_MATCH_COUNT"] = str(len(last_match.groups()))
-                for group_index in range(len(last_match.groups()) + 1):
-                    group = last_match.group(group_index)
-                    ctx.variables[f"CMAKE_MATCH_{group_index}"] = (
-                        group if group is not None else ""
-                    )
+            # CMP0159 NEW: REGEX updates the CMAKE_MATCH_<n> variables, with
+            # each string that it matches.
+            for match in matches:
+                store_regex_match(ctx.variables, match)
 
     elif subcommand in ("GLOB", "GLOB_RECURSE"):
         if len(args) >= 3:
