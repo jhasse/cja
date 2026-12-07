@@ -2777,13 +2777,12 @@ def handle_cmake_parse_arguments(
     else:
         for idx in range(len(cmd.args)):
             expanded = expand(idx)
-            quoted = cmd.is_quoted[idx] if idx < len(cmd.is_quoted) else False
             if idx < 4:
                 expanded_args.append(expanded)
-            elif ";" in expanded and (not quoted or idx >= 4):
-                expanded_args.extend(expanded.split(";"))
             else:
-                expanded_args.append(expanded)
+                # Like CMake, this signature takes each argument as a list and
+                # leaves out its empty elements.
+                expanded_args.extend(part for part in expanded.split(";") if part)
 
     if len(expanded_args) < 4:
         if strict:
@@ -2811,10 +2810,7 @@ def handle_cmake_parse_arguments(
         candidate_values = expanded_args[3:]
         candidate_values_flat: list[str] = []
         for raw in candidate_values:
-            if ";" in raw:
-                candidate_values_flat.extend(raw.split(";"))
-            else:
-                candidate_values_flat.append(raw)
+            candidate_values_flat.extend(part for part in raw.split(";") if part)
         treat_as_missing_options = False
         for idx, token in enumerate(candidate_values_flat[:-1]):
             if token in options and candidate_values_flat[idx + 1] not in keyword_set:

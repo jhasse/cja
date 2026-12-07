@@ -377,6 +377,63 @@ def test_cmake_parse_arguments_keywords_missing_values_are_sorted() -> None:
     assert ctx.variables["ARG_KEYWORDS_MISSING_VALUES"] == "MULTI;ONE;OTHER;TWO"
 
 
+def test_cmake_parse_arguments_empty_arguments() -> None:
+    """Like in CMake, the arguments are lists whose empty elements are left
+    out. Only with PARSE_ARGV, an empty argument is a value."""
+    from cja.parser import parse
+
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    process_commands(
+        parse(
+            r"""
+macro(report prefix)
+  foreach(name ONE MULTI UNPARSED_ARGUMENTS KEYWORDS_MISSING_VALUES)
+    if(DEFINED ARG_${name})
+      set(${prefix}_${name} "[${ARG_${name}}]" PARENT_SCOPE)
+    endif()
+  endforeach()
+endmacro()
+function(classic prefix)
+  cmake_parse_arguments(ARG "" "ONE" "MULTI" ${ARGN})
+  report(${prefix})
+endfunction()
+function(quoted)
+  cmake_parse_arguments(ARG "" "ONE" "MULTI" "" x ONE "" y MULTI "" "a;;b" ";c;")
+  report(QUOTED)
+endfunction()
+quoted()
+classic(FORWARDED MULTI "" a ONE)
+function(only_empty)
+  cmake_parse_arguments(ARG "" "ONE" "MULTI" ONE "" MULTI "")
+  report(ONLY_EMPTY)
+endfunction()
+only_empty()
+function(parse_argv)
+  cmake_parse_arguments(PARSE_ARGV 0 ARG "" "ONE" "MULTI")
+  report(ARGV)
+endfunction()
+parse_argv("" x ONE "" MULTI "" a)
+"""
+        ),
+        ctx,
+        strict=True,
+    )
+
+    assert ctx.variables["QUOTED_UNPARSED_ARGUMENTS"] == "[x]"
+    assert ctx.variables["QUOTED_ONE"] == "[y]"
+    assert ctx.variables["QUOTED_MULTI"] == "[a;b;c]"
+    assert ctx.variables.get("QUOTED_KEYWORDS_MISSING_VALUES", "[]") == "[]"
+    assert ctx.variables["FORWARDED_MULTI"] == "[a]"
+    assert ctx.variables["FORWARDED_KEYWORDS_MISSING_VALUES"] == "[ONE]"
+    assert "ONLY_EMPTY_ONE" not in ctx.variables
+    assert "ONLY_EMPTY_MULTI" not in ctx.variables
+    assert ctx.variables["ONLY_EMPTY_KEYWORDS_MISSING_VALUES"] == "[MULTI;ONE]"
+    assert ctx.variables["ARGV_UNPARSED_ARGUMENTS"] == "[;x]"
+    assert ctx.variables["ARGV_ONE"] == "[]"
+    assert ctx.variables["ARGV_MULTI"] == "[;a]"
+    assert ctx.variables.get("ARGV_KEYWORDS_MISSING_VALUES", "[]") == "[]"
+
+
 def test_cmake_parse_arguments_missing_options_list() -> None:
     """Test cmake_parse_arguments with omitted options list (CPM.cmake style)."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
