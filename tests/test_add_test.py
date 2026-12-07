@@ -215,6 +215,39 @@ def test_add_test_target_file_in_command(tmp_path: Path) -> None:
     assert "--arg" in ninja_content
 
 
+def test_add_test_target_property(tmp_path: Path) -> None:
+    """$<TARGET_PROPERTY:tgt,prop> is evaluated in the command and the
+    working directory of a test, like in CMake."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    process_commands(
+        [
+            Command(name="add_executable", args=["myapp", "main.cpp"], line=1),
+            Command(
+                name="set_target_properties",
+                args=["myapp", "PROPERTIES", "MYPROP", "hello"],
+                line=2,
+            ),
+            Command(
+                name="add_test",
+                args=[
+                    *("NAME", "mytest", "COMMAND", "echo"),
+                    "$<TARGET_PROPERTY:myapp,MYPROP>",
+                    "$<TARGET_PROPERTY:myapp,NAME>",
+                    "WORKING_DIRECTORY",
+                    "/tmp/$<TARGET_PROPERTY:myapp,MYPROP>",
+                ],
+                line=3,
+            ),
+        ],
+        ctx,
+    )
+
+    ninja_path = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_path, "build")
+
+    assert _in_dir("/tmp/hello", "echo hello myapp") in _unwrap(ninja_path.read_text())
+
+
 def test_set_tests_properties_fixtures(tmp_path: Path) -> None:
     """FIXTURES_SETUP tests run before FIXTURES_REQUIRED ones, cleanup after."""
     ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")

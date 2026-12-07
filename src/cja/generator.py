@@ -3712,6 +3712,7 @@ def generate_ninja(
                     ctx.variables,
                     target_file_dirs_resolved,
                     target_files_resolved,
+                    target_property=ctx.target_property,
                     targets=ctx.target_infos,
                     on_error=_genex_reporter(None, 0),
                 )
