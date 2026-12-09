@@ -1,7 +1,9 @@
 """Tests for CLI argument handling."""
 
 import importlib.metadata
+import os
 import platform
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -480,6 +482,142 @@ def test_cli_copy_to_directory_errors(tmp_path: Path, args: list[str], error: st
     assert result.returncode == 1
     assert result.stderr == f"error: {error}\n"
     assert [path.name for path in tmp_path.iterdir()] == ["a.txt"]
+
+
+PRINT_FOO = [sys.executable, "-c", "import os; print(os.environ.get('FOO', 'unset'))"]
+
+
+def _env(tmp_path: Path, *args: str, foo: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Run cja -E env where FOO is foo, or isn't set."""
+    environment = {name: value for name, value in os.environ.items() if name != "FOO"}
+    if foo is not None:
+        environment["FOO"] = foo
+    return subprocess.run(
+        [sys.executable, "-m", "cja", "-E", "env", *args],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=environment,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], "orig"),
+        (["FOO=bar"], "bar"),
+        (["FOO=bar", "FOO=a=b"], "a=b"),
+        pytest.param(
+            ["FOO="],
+            "",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="Setting it to nothing unsets it on Windows"
+            ),
+        ),
+        (["--unset=FOO"], "unset"),
+        (["--unset=FOO", "FOO=bar"], "bar"),
+        (["FOO=bar", "--unset=FOO"], "unset"),
+        (["FOO=bar", "--"], "bar"),
+        (["--modify", "FOO=set:a=b:c"], "a=b:c"),
+        (["--modify", "FOO=unset:"], "unset"),
+        # To what cja was launched with, not to what was set before
+        (["FOO=bar", "--modify", "FOO=reset:"], "orig"),
+        (["FOO=bar", "--modify", "FOO=reset:", "--modify", "FOO=string_append:x"], "origx"),
+        (["--modify", "FOO=string_append:b", "--modify", "FOO=string_prepend:a"], "aorigb"),
+        (
+            ["--modify", "FOO=path_list_append:b", "--modify", "FOO=path_list_prepend:a"],
+            os.pathsep.join(["a", "orig", "b"]),
+        ),
+        (
+            ["--modify", "FOO=cmake_list_append:b", "--modify", "FOO=cmake_list_prepend:a"],
+            "a;orig;b",
+        ),
+        # Nothing separates what's added to an empty value.
+        (["FOO=", "--modify", "FOO=path_list_append:b"], "b"),
+        (["FOO=", "--modify", "FOO=cmake_list_prepend:b"], "b"),
+        # Like in CMake, a variable that was unset before has the value cja was
+        # launched with again.
+        (["--unset=FOO", "--modify", "FOO=string_append:x"], "origx"),
+    ],
+)
+def test_cli_env(tmp_path: Path, args: list[str], expected: str) -> None:
+    """Like CMake, cja -E env runs a command in a modified environment."""
+    result = _env(tmp_path, *args, *PRINT_FOO, foo="orig")
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout == f"{expected}\n"
+
+
+def test_cli_env_of_unset_variable(tmp_path: Path) -> None:
+    result = _env(tmp_path, "--modify", "FOO=path_list_append:a", *PRINT_FOO)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "a\n", "")
+
+    result = _env(tmp_path, "FOO=bar", "--modify", "FOO=reset:", *PRINT_FOO)
+    assert (result.returncode, result.stdout, result.stderr) == (0, "unset\n", "")
+
+
+def test_cli_env_command(tmp_path: Path) -> None:
+    """What follows the command is for the command, also what looks like an
+    option of cja -E env, and it exits with what the command exits with."""
+    script = "import sys; print(sys.argv[1:]); sys.exit(7)"
+    result = _env(
+        tmp_path, "FOO=bar", sys.executable, "-c", script, "--unset=FOO", "A=b", "--", "--modify"
+    )
+    assert (result.returncode, result.stderr) == (7, "")
+    assert result.stdout == "['--unset=FOO', 'A=b', '--', '--modify']\n"
+
+    # After "--", the command may contain a "=".
+    result = _env(tmp_path, "--", "FOO=bar", *PRINT_FOO)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.startswith("error: FOO=bar: ")
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ([], "no command given"),
+        (["FOO=bar", "--unset=BAR"], "no command given"),
+        (["FOO=bar", "--"], "no command given"),
+        (["--unknown", "command"], "unknown option '--unknown'"),
+        (["--modify=FOO=set:x", "command"], "unknown option '--modify=FOO=set:x'"),
+        (["FOO=bar", "--modify"], "--modify missing a parameter"),
+        (["--modify", "FOO", "command"], "Missing `=` after the variable name in: FOO"),
+        (["--modify", "FOO=set", "command"], "Missing `:` after the operation in: FOO=set"),
+        (
+            ["--modify", "FOO=list_append:x", "command"],
+            "Unrecognized environment manipulation argument: list_append",
+        ),
+    ],
+)
+def test_cli_env_errors(tmp_path: Path, args: list[str], error: str) -> None:
+    result = _env(tmp_path, *args)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"error: -E env: {error}\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Runs a shell script")
+def test_cli_env_searches_command_in_new_path(tmp_path: Path) -> None:
+    """Like in CMake, the command is searched in the PATH it's run with."""
+    tool = tmp_path / "bin" / "tool-of-test"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho found\n")
+    tool.chmod(0o755)
+
+    result = _env(tmp_path, "tool-of-test")
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == "error: tool-of-test: No such file or directory\n"
+
+    result = _env(tmp_path, "--modify", f"PATH=path_list_prepend:{tool.parent}", "tool-of-test")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "found\n", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signals to kill with")
+def test_cli_env_command_killed_by_signal(tmp_path: Path) -> None:
+    """Like CMake, cja -E env reports the signal and fails with 1."""
+    script = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    result = _env(tmp_path, sys.executable, "-c", script)
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == f"error: {sys.executable}: {signal.strsignal(signal.SIGTERM)}\n"
 
 
 def test_unused_d_variable_warning(tmp_path: Path) -> None:

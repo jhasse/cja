@@ -4,7 +4,9 @@ import argparse
 import importlib.metadata
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -313,6 +315,106 @@ def cmd_format(args: argparse.Namespace) -> int:
     return status
 
 
+# What the operations of ENVIRONMENT_MODIFICATION that append or prepend put
+# between the value of a variable and what they add to it
+_ENV_SEPARATORS = {"string": "", "path_list": os.pathsep, "cmake_list": ";"}
+
+
+def _modify_environment(changes: dict[str, str | None], operation: str) -> str | None:
+    """Apply NAME=OP:VALUE, as in ENVIRONMENT_MODIFICATION, to the values to
+    set variables of the environment to (None to unset them).
+
+    Returns what's wrong with the operation, if anything.
+    """
+    name, equals, rest = operation.partition("=")
+    if not equals:
+        return f"Missing `=` after the variable name in: {operation}"
+    op, colon, value = rest.partition(":")
+    if not colon:
+        return f"Missing `:` after the operation in: {operation}"
+    if op == "reset":
+        changes.pop(name, None)
+    elif op == "set":
+        changes[name] = value
+    elif op == "unset":
+        changes[name] = None
+    else:
+        kind, _, where = op.rpartition("_")
+        if kind not in _ENV_SEPARATORS or where not in ("append", "prepend"):
+            return f"Unrecognized environment manipulation argument: {op}"
+        # Like in CMake, a variable that was unset before has the value it was
+        # launched with again.
+        current = changes.get(name)
+        if current is None:
+            current = os.environ.get(name, "")
+        separator = _ENV_SEPARATORS[kind] if current else ""
+        if where == "append":
+            changes[name] = current + separator + value
+        else:
+            changes[name] = value + separator + current
+    return None
+
+
+def _command_mode_env(args: list[str]) -> int:
+    """Run a command in a modified environment (-E env)."""
+    error_label = colored("error:", "red", attrs=["bold"])
+    changes: dict[str, str | None] = {}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            # What follows is the command, even if it looks like an option or
+            # contains a "=".
+            index += 1
+            break
+        if arg.startswith("--unset="):
+            changes[arg.removeprefix("--unset=")] = None
+        elif arg == "--modify":
+            index += 1
+            if index == len(args):
+                print(f"{error_label} -E env: --modify missing a parameter", file=sys.stderr)
+                return 1
+            problem = _modify_environment(changes, args[index])
+            if problem is not None:
+                print(f"{error_label} -E env: {problem}", file=sys.stderr)
+                return 1
+        elif arg.startswith("-"):
+            print(f"{error_label} -E env: unknown option '{arg}'", file=sys.stderr)
+            return 1
+        elif "=" in arg:
+            name, _, value = arg.partition("=")
+            changes[name] = value
+        else:
+            break
+        index += 1
+    command = args[index:]
+    if not command:
+        print(f"{error_label} -E env: no command given", file=sys.stderr)
+        return 1
+
+    # Like CMake, change the environment of cja itself, so that the command is
+    # also searched in the new PATH.
+    for name, value in changes.items():
+        if value is None:
+            os.environ.pop(name, None)
+        elif name:  # Like CMake, ignore a value without a name
+            os.environ[name] = value
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        result = subprocess.run(command, check=False)
+    except OSError as e:
+        print(f"{error_label} {command[0]}: {e.strerror}", file=sys.stderr)
+        return 1
+    if result.returncode < 0:
+        # Killed by a signal, which CMake reports and fails with 1 for as well.
+        reason = signal.strsignal(-result.returncode) or f"Signal {-result.returncode}"
+        print(f"{error_label} {command[0]}: {reason}", file=sys.stderr)
+        return 1
+    return result.returncode
+
+
 def cmd_command_mode(args: list[str]) -> int:
     """Run CMake-like command mode (-E)."""
     if not args:
@@ -332,6 +434,8 @@ def cmd_command_mode(args: list[str]) -> int:
         sys.stdout.write(" ".join(cmd_args) + ("\n" if cmd == "echo" else ""))
         sys.stdout.flush()
         return 0
+    elif cmd == "env":
+        return _command_mode_env(cmd_args)
     elif cmd == "touch":
         for f in cmd_args:
             p = Path(f)

@@ -1,5 +1,6 @@
 """Tests for add_test command."""
 
+import os
 import platform
 import re
 import shutil
@@ -150,6 +151,41 @@ def test_run_executable_in_working_directory(tmp_path: Path) -> None:
 
     configure(tmp_path, "build", quiet=True)
     subprocess.run(["ninja", "test"], cwd=tmp_path, check=True, capture_output=True)
+
+
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is not installed")
+def test_run_executable_with_cmake_command_env(tmp_path: Path) -> None:
+    """${CMAKE_COMMAND} -E env runs the executable of a test in a modified
+    environment."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(Environment C)\n"
+        "enable_testing()\n"
+        "add_executable(app main.c)\n"
+        "add_test(NAME greeted COMMAND ${CMAKE_COMMAND} -E env GREETING=hello\n"
+        "    --modify GREETING=string_append:-world --unset=UNWANTED\n"
+        "    $<TARGET_FILE:app> 1)\n"
+        "add_test(NAME not_greeted COMMAND app 0)\n"
+    )
+    (tmp_path / "main.c").write_text(
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "int main(int argc, char** argv) {\n"
+        '    const char* greeting = getenv("GREETING");\n'
+        '    int greeted = greeting && strcmp(greeting, "hello-world") == 0\n'
+        '        && !getenv("UNWANTED");\n'
+        "    return argc == 2 && greeted == atoi(argv[1]) ? 0 : 1;\n"
+        "}\n"
+    )
+
+    configure(tmp_path, "build", quiet=True)
+    environment = {name: value for name, value in os.environ.items() if name != "GREETING"}
+    environment["UNWANTED"] = "1"
+    subprocess.run(
+        ["ninja", "test"], cwd=tmp_path, env=environment, check=True, capture_output=True
+    )
 
 
 def test_add_test_working_directory_source_dir(tmp_path: Path) -> None:

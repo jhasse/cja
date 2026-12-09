@@ -39,7 +39,7 @@ _comp_cmd_cja()
                 # Everything after -E belongs to the command
                 if ((cword == i + 1)); then
                     COMPREPLY=($(compgen -W "make_directory touch copy
-                        copy_if_different" -- "$cur"))
+                        copy_if_different env" -- "$cur"))
                 else
                     _filedir
                 fi
