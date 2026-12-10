@@ -3952,6 +3952,17 @@ def generate_ninja(
                 elif exe_name in imported_executables:
                     cmd[0] = _quote_test_arg(imported_executables[exe_name])
 
+                # Executables referenced by $<TARGET_FILE:...> and the like in
+                # the arguments (e.g. of ${CMAKE_COMMAND} -E env) have to be
+                # built before the test runs, too.
+                for raw_arg in test.command:
+                    for referenced in re.findall(r"\$<TARGET_[A-Z_]+:([^>$]+)>", raw_arg):
+                        referenced_exe = exe_outputs.get(referenced)
+                        if referenced_exe is not None:
+                            dependency = post_build_steps.get(referenced, referenced_exe)
+                            if dependency not in depends:
+                                depends.append(dependency)
+
                 # Determine the directory to cd into (None: ninja's, the source dir)
                 test_cwd: str | None = None
                 if is_builddir:
