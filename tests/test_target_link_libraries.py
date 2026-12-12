@@ -2,12 +2,16 @@
 
 import platform
 import re
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from cja.generator import BuildContext, generate_ninja, process_commands
-from cja.parser import Command
+from cja import generator
+from cja.generator import BuildContext, configure, generate_ninja, process_commands
+from cja.parser import Command, parse
 
 EXE_EXT = ".exe" if platform.system() == "Windows" else ""
 LIB_EXT = ".lib" if platform.system() == "Windows" else ".a"
@@ -356,6 +360,103 @@ def test_shared_library_soname_and_rpath(tmp_path: Path) -> None:
 
     assert "-Wl,-soname,libcore.so" in content
     assert f"-Wl,-rpath,{(tmp_path / 'build').as_posix()}" in content
+
+
+def _write_libraries_in_two_directories(source_dir: Path) -> None:
+    (source_dir / "sub").mkdir(parents=True)
+    (source_dir / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\n"
+        "project(rpath C)\n"
+        "add_library(one SHARED one.c)\n"
+        "add_subdirectory(sub)\n"
+        "add_library(three SHARED three.c)\n"
+        "add_library(user SHARED user.c)\n"
+        "target_link_libraries(user PRIVATE one two)\n"
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE one two three user)\n"
+    )
+    (source_dir / "sub" / "CMakeLists.txt").write_text(
+        "add_library(two SHARED two.c)\n"
+    )
+    (source_dir / "one.c").write_text("int one(void) { return 1; }\n")
+    (source_dir / "sub" / "two.c").write_text("int two(void) { return 2; }\n")
+    (source_dir / "three.c").write_text("int three(void) { return 3; }\n")
+    (source_dir / "user.c").write_text(
+        "int one(void);\nint two(void);\n"
+        "int user(void) { return one() + two(); }\n"
+    )
+    (source_dir / "main.c").write_text(
+        "int one(void);\nint two(void);\nint three(void);\nint user(void);\n"
+        "int main(void) { return one() + two() + three() + user() - 9; }\n"
+    )
+
+
+def _rpath_flags(source_dir: Path, target: str) -> list[str]:
+    """The -rpath flags a target of the project above is linked with."""
+    ctx = BuildContext(source_dir=source_dir, build_dir=source_dir / "build")
+    process_commands(
+        parse((source_dir / "CMakeLists.txt").read_text()), ctx, strict=True
+    )
+    ninja_file = source_dir / "build.ninja"
+    generate_ninja(ctx, ninja_file, "build")
+    content = re.sub(r" \$\n +", " ", ninja_file.read_text())
+    edge = re.search(
+        rf"^build \$builddir/(?:lib)?{target}(?:\.\w+)?: \w*link\w* .*\n((?:  .*\n)*)",
+        content,
+        re.MULTILINE,
+    )
+    assert edge is not None
+    libs = re.search(r"^  libs = (.*)$", edge.group(1), re.MULTILINE)
+    flags = shlex.split(libs.group(1)) if libs else []
+    return [flag for flag in flags if flag.startswith("-Wl,-rpath,")]
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+def test_rpath_of_shared_libraries_in_several_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    """Like in CMake, each directory is an -rpath of its own on macOS, where a
+    path with a colon is one directory, and they're one list for ELF."""
+    monkeypatch.setattr(generator.platform, "system", lambda: system)
+    _write_libraries_in_two_directories(tmp_path)
+
+    build = (tmp_path / "build").as_posix()
+    expected = {
+        "Linux": [f"-Wl,-rpath,{build}:{build}/sub"],
+        "Darwin": [f"-Wl,-rpath,{build}", f"-Wl,-rpath,{build}/sub"],
+        "Windows": [],
+    }[system]
+    assert _rpath_flags(tmp_path, "app") == expected
+    assert _rpath_flags(tmp_path, "user") == expected
+
+
+def test_rpath_of_a_directory_with_a_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each of the flags is quoted."""
+    monkeypatch.setattr(generator.platform, "system", lambda: "Darwin")
+    source_dir = tmp_path / "with space"
+    _write_libraries_in_two_directories(source_dir)
+
+    build = (source_dir / "build").as_posix()
+    assert _rpath_flags(source_dir, "app") == [
+        f"-Wl,-rpath,{build}",
+        f"-Wl,-rpath,{build}/sub",
+    ]
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="there is no RPATH")
+@pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is not installed")
+def test_program_finds_shared_libraries_of_several_directories(
+    tmp_path: Path,
+) -> None:
+    """The program runs from any working directory."""
+    source_dir = tmp_path / "src"
+    _write_libraries_in_two_directories(source_dir)
+
+    configure(source_dir, "build", strict=True, quiet=True)
+    subprocess.run(["ninja", "build/app"], cwd=source_dir, check=True)
+    subprocess.run([str(source_dir / "build" / "app")], cwd=tmp_path, check=True)
 
 
 def test_target_link_libraries_link_library_framework(tmp_path: Path) -> None:

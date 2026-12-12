@@ -2880,7 +2880,7 @@ def generate_ninja(
             if platform.system() != "Windows":
                 # Like CMake, find shared libraries of the build tree through
                 # the RPATH, so that binaries run from any working directory
-                rpath = ":".join(
+                rpath_dirs = list(
                     dict.fromkeys(
                         to_posix_path(os.path.abspath(_target_output(linked_lib)[0]))
                         for linked_lib in map(ctx.get_library, expanded_link_libraries)
@@ -2889,8 +2889,13 @@ def generate_ninja(
                         and not linked_lib.imported
                     )
                 )
-                if rpath:
-                    link_flags.append(_quote_if_spaced(f"-Wl,-rpath,{rpath}"))
+                # A Mach-O file has an entry for each directory, which the
+                # linker is given one at a time. For ELF it's one list.
+                if platform.system() != "Darwin" and rpath_dirs:
+                    rpath_dirs = [":".join(rpath_dirs)]
+                link_flags.extend(
+                    _quote_if_spaced(f"-Wl,-rpath,{rpath}") for rpath in rpath_dirs
+                )
             return link_inputs, link_flags, link_depends
 
         def _collect_directory_property_chain(
