@@ -17,6 +17,9 @@ from .targets import (
     BuildEventCommand,
     Executable,
     ImportedTarget,
+    InstallDirectory,
+    InstallExport,
+    InstallFiles,
     InstallTarget,
     Library,
 )
@@ -259,6 +262,10 @@ class BuildContext:
     install_targets: list[InstallTarget] = field(
         default_factory=list
     )  # Installation targets
+    # What install(FILES|PROGRAMS|DIRECTORY|EXPORT) install
+    installs: list[InstallFiles | InstallDirectory | InstallExport] = field(
+        default_factory=list
+    )
     # Properties of source files. Like in CMake, they're for the targets of
     # one directory: by its key in directory_properties, then by the resolved
     # path of the file.

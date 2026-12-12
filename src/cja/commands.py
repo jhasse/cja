@@ -34,7 +34,13 @@ from .syntax import (
     Test,
     evaluate_condition,
 )
-from .targets import TARGET_PROPERTY_FIELDS, Executable, ImportedTarget, Library
+from .targets import (
+    EXPORTED_AS_SET,
+    TARGET_PROPERTY_FIELDS,
+    Executable,
+    ImportedTarget,
+    Library,
+)
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
     CompileLanguageNeeded,
@@ -117,6 +123,21 @@ def _requirement_of_any_target(ctx: BuildContext, value: str) -> str | None:
         GeneratorExpressionError,
     ):
         return None
+
+
+def _record_export_interface(lib: Library, prop: str, values: list[str]) -> None:
+    """Keep what's added to an INTERFACE property as it's given, see
+    Library.export_interface."""
+    if values:
+        lib.export_interface.setdefault(prop, []).extend(values)
+
+
+def _link_only(item: str) -> str:
+    """What a private dependency of a static library is for the ones using it:
+    like in CMake, only linked, if it can be the name of a target."""
+    if "$<" in item or re.fullmatch(r"[A-Za-z0-9_.:+-]+", item):
+        return f"$<LINK_ONLY:{item}>"
+    return item
 
 
 def _usage_requirement(
@@ -503,6 +524,16 @@ def handle_target_link_libraries(
                 parts = [p for p in arg.split(";") if p]
                 lib = ctx.get_library(target_name)
                 if lib:
+                    items = [item for item in split_unquoted_list_args(raw) if item]
+                    if visibility == "PRIVATE":
+                        # Like in CMake, the ones using a static library link
+                        # what it needs.
+                        items = (
+                            [_link_only(item) for item in items]
+                            if lib.lib_type in ("STATIC", "OBJECT")
+                            else []
+                        )
+                    _record_export_interface(lib, "INTERFACE_LINK_LIBRARIES", items)
                     if visibility != "INTERFACE":
                         lib.link_libraries.extend(parts)
                     if visibility != "PRIVATE":
@@ -701,6 +732,7 @@ def handle_target_include_directories(
         # Parse directories with visibility keywords
         public_dirs: list[str] = []
         target_dirs: list[str] = []
+        exported_dirs: list[str] = []
         visibility = "PUBLIC"  # Default visibility
         for arg in args[start:]:
             if arg == "PUBLIC":
@@ -710,6 +742,12 @@ def handle_target_include_directories(
             elif arg == "PRIVATE":
                 visibility = "PRIVATE"
             else:
+                if visibility != "PRIVATE":
+                    exported_dirs.extend(
+                        _unevaluated_directory(ctx, item)
+                        for item in split_unquoted_list_args(arg)
+                        if item
+                    )
                 # Evaluate generator expressions and resolve relative paths
                 expanded, interface = _usage_requirement(ctx, arg, target_name)
                 if (
@@ -745,6 +783,9 @@ def handle_target_include_directories(
         # Add directories to library or executable
         lib = ctx.get_library(target_name)
         if lib:
+            _record_export_interface(
+                lib, "INTERFACE_INCLUDE_DIRECTORIES", exported_dirs
+            )
             lib.include_directories.extend(target_dirs)
             lib.public_include_directories.extend(public_dirs)
             if system:
@@ -773,6 +814,7 @@ def handle_target_compile_definitions(
         # Parse definitions with visibility keywords
         public_defs: list[str] = []
         target_defs: list[str] = []
+        exported_defs: list[str] = []
         visibility = "PUBLIC"  # Default visibility
         for arg in args[1:]:
             if arg == "PUBLIC":
@@ -782,6 +824,12 @@ def handle_target_compile_definitions(
             elif arg == "PRIVATE":
                 visibility = "PRIVATE"
             else:
+                if visibility != "PRIVATE":
+                    exported_defs.extend(
+                        definition
+                        for item in split_unquoted_list_args(arg)
+                        if (definition := item.removeprefix("-D"))
+                    )
                 # Evaluate generator expressions and resolve relative paths
                 expanded, interface = _usage_requirement(ctx, arg, target_name)
                 if expanded is None:
@@ -819,6 +867,9 @@ def handle_target_compile_definitions(
         # Add definitions to library or executable
         lib = ctx.get_library(target_name)
         if lib:
+            _record_export_interface(
+                lib, "INTERFACE_COMPILE_DEFINITIONS", exported_defs
+            )
             lib.compile_definitions.extend(target_defs)
             lib.public_compile_definitions.extend(public_defs)
         else:
@@ -1111,7 +1162,20 @@ def _set_target_property(
         items = [item for value in values for item in split_unquoted_list_args(value)]
         visibility = "INTERFACE" if prop_name.startswith("INTERFACE_") else "PRIVATE"
         setter = _TARGET_PROPERTY_SETTERS[prop_name.removeprefix("INTERFACE_")]
+        # The setter records its items as arguments of the command, which
+        # differ from the property, e.g. LINK_LIBRARIES isn't in the interface.
+        exported = (
+            {name: list(value) for name, value in target.export_interface.items()}
+            if isinstance(target, Library)
+            else None
+        )
         setter(ctx, cmd, [target.name, visibility, *items], strict)
+        if isinstance(target, Library) and exported is not None:
+            if prop_name in EXPORTED_AS_SET:
+                if not append:
+                    exported.pop(prop_name, None)
+                exported.setdefault(prop_name, []).extend(item for item in items if item)
+            target.export_interface = exported
         return
     _set_property_value(target.properties, prop_name, values, append, append_string)
 

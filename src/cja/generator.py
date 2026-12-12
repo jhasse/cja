@@ -26,6 +26,15 @@ from .build_context import (
 from .commands import evaluate_glob, glob_watch_dirs
 from .configurator import process_commands
 from .find_commands import default_osx_sysroot, find_library_affixes, osx_sysroot
+from .install import (
+    ExportedTarget,
+    directory_files,
+    export_files,
+    install_path,
+    is_installed,
+    target_destination,
+    target_kind,
+)
 from .ninja_syntax import Writer, escape
 from .parser import Command
 from .syntax import Test
@@ -33,6 +42,8 @@ from .targets import (
     BuildEventCommand,
     Executable,
     ImportedTarget,
+    InstallDirectory,
+    InstallFiles,
     Library,
     imported_property,
 )
@@ -4383,47 +4394,150 @@ def generate_ninja(
             n.newline()
 
         # Generate install runner
-        if ctx.install_targets:
+        if ctx.install_targets or ctx.installs:
+            # What's installed where; like in CMake, the last one counts.
+            installed: dict[str, tuple[str, bool]] = {}
+
+            def _source_node(path: str) -> str:
+                node = _file_node(path)
+                return make_relative(path, ctx.source_dir) if node == path else node
+
+            exported: dict[str, list[ExportedTarget]] = {}
+            for target_rule in ctx.install_targets:
+                if not is_installed(ctx, target_rule):
+                    continue
+                for target_name in target_rule.targets:
+                    target = ctx.get_library(target_name) or ctx.get_executable(
+                        target_name
+                    )
+                    if target is None:
+                        continue
+                    entry = ExportedTarget(target, target_rule)
+                    source = (
+                        exe_outputs.get(target_name)
+                        if isinstance(target, Executable)
+                        else lib_outputs.get(target_name)
+                    )
+                    kind = target_kind(target, platform.system())
+                    destination = (
+                        target_destination(ctx, target_rule, kind)
+                        if kind and source
+                        else None
+                    )
+                    if destination is not None and source:
+                        file_name = PurePath(source).name
+                        installed[
+                            f"{install_path(ctx, destination)}/{file_name}"
+                        ] = (source, False)
+                        entry.location = to_posix_path(
+                            os.path.normpath(f"{destination}/{file_name}")
+                        )
+                        if isinstance(target, Library):
+                            if target.lib_type == "STATIC":
+                                entry.languages = sorted(_languages_of_sources(target))
+                            elif (
+                                target.lib_type == "SHARED"
+                                and platform.system() != "Windows"
+                            ):
+                                # What it's linked with above
+                                entry.soname = (
+                                    f"@rpath/{file_name}"
+                                    if platform.system() == "Darwin"
+                                    else file_name
+                                )
+                    if target_rule.export:
+                        exported.setdefault(target_rule.export, []).append(entry)
+
+            for install in ctx.installs:
+                if not is_installed(ctx, install):
+                    continue
+                directory = install_path(ctx, install.destination)
+                if isinstance(install, InstallFiles):
+                    for file in install.files:
+                        file = strip_generator_expressions(
+                            file,
+                            ctx.variables,
+                            target_file_dirs=target_file_dirs_abs,
+                            target_files=target_files_abs,
+                        )
+                        if not file or (
+                            install.optional
+                            and not os.path.exists(file)
+                            and _source_node(file) not in output_origins
+                        ):
+                            continue
+                        name = install.rename or PurePath(file).name
+                        installed[f"{directory}/{name}"] = (
+                            _source_node(file),
+                            install.programs,
+                        )
+                elif isinstance(install, InstallDirectory):
+                    for file, relative in directory_files(install):
+                        installed[f"{directory}/{relative}"] = (
+                            _source_node(file),
+                            False,
+                        )
+                else:
+                    export_targets = exported.get(install.name)
+                    if export_targets is None:
+                        message = (
+                            f'install(EXPORT "{install.name}" ...) given unknown'
+                            f' export "{install.name}"'
+                        )
+                        print(
+                            f"{error_label if strict else warning_label} {message}",
+                            file=sys.stderr,
+                        )
+                        if strict:
+                            raise SystemExit(1)
+                        continue
+                    for export_file in export_files(
+                        ctx,
+                        install,
+                        export_targets,
+                        ctx.variables.get("CMAKE_BUILD_TYPE", "Debug"),
+                        lambda message: print(
+                            f"{warning_label} {message}", file=sys.stderr
+                        ),
+                    ):
+                        installed[f"{directory}/{export_file.name}"] = (
+                            _file_node(to_posix_path(export_file)),
+                            False,
+                        )
+
             n.rule(
                 "install_file",
                 command="mkdir -p $out_dir && cp $in $out",
                 description="Installing $out",
             )
+            if any(program for _, program in installed.values()):
+                n.rule(
+                    "install_program",
+                    command="mkdir -p $out_dir && cp $in $out && chmod 755 $out",
+                    description="Installing $out",
+                )
             n.newline()
 
-            install_files: list[str] = []
-            for install in ctx.install_targets:
-                destination = strip_generator_expressions(install.destination)
-                try:
-                    source_dir = ctx.source_dir.resolve()
-                    destination_path = Path(destination).resolve()
-                    if destination_path.is_relative_to(source_dir):
-                        destination = str(destination_path.relative_to(source_dir))
-                except (OSError, RuntimeError, ValueError):
-                    pass
-
-                for target in install.targets:
-                    src = None
-                    if target in exe_outputs:
-                        src = exe_outputs[target]
-                    elif target in lib_outputs:
-                        src = lib_outputs[target]
-
-                    if src:
-                        dest = (
-                            f"{destination}/{Path(src).name.replace('$builddir/', '')}"
+            install_nodes: list[str] = []
+            for installed_path, (source, program) in installed.items():
+                node = _source_node(installed_path)
+                register_output(node, None, 0)
+                n.build(
+                    node,
+                    "install_program" if program else "install_file",
+                    source,
+                    variables={
+                        "out_dir": _quote_if_spaced(
+                            make_relative(
+                                installed_path.rpartition("/")[0], ctx.source_dir
+                            )
                         )
-                        register_output(dest, None, 0)
-                        n.build(
-                            dest,
-                            "install_file",
-                            src,
-                            variables={"out_dir": destination},
-                        )
-                        install_files.append(dest)
+                    },
+                )
+                install_nodes.append(node)
 
             n.newline()
-            n.build("install", "phony", install_files)
+            n.build("install", "phony", install_nodes)
             n.newline()
 
         # Write cja.json with run executable info, removing a stale one first

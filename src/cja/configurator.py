@@ -115,13 +115,14 @@ from .find_package import (
     unsupported_find_package_args,
 )
 from .frame import Frame
+from .install import parse_install
 from .parser import Command, parse, unescape_argument
 from .syntax import (
     FetchContentInfo,
     SourceFileProperties,
     Test,
 )
-from .targets import BuildEventCommand, ImportedTarget, InstallTarget
+from .targets import BuildEventCommand, ImportedTarget
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
     archive_filename_from_url,
@@ -1777,28 +1778,28 @@ def process_commands(
                     elif module_name == "FeatureSummary":
                         include_feature_summary(ctx)
                     elif module_name == "GNUInstallDirs":
-                        ctx.variables.setdefault("CMAKE_INSTALL_BINDIR", "bin")
-                        ctx.variables.setdefault("CMAKE_INSTALL_SBINDIR", "sbin")
-                        ctx.variables.setdefault("CMAKE_INSTALL_LIBEXECDIR", "libexec")
-                        ctx.variables.setdefault("CMAKE_INSTALL_SYSCONFDIR", "etc")
-                        ctx.variables.setdefault("CMAKE_INSTALL_SHAREDSTATEDIR", "com")
-                        ctx.variables.setdefault("CMAKE_INSTALL_LOCALSTATEDIR", "var")
-                        ctx.variables.setdefault("CMAKE_INSTALL_LIBDIR", "lib")
-                        ctx.variables.setdefault("CMAKE_INSTALL_INCLUDEDIR", "include")
-                        ctx.variables.setdefault(
-                            "CMAKE_INSTALL_OLDINCLUDEDIR", "/usr/include"
-                        )
-                        ctx.variables.setdefault("CMAKE_INSTALL_DATAROOTDIR", "share")
-                        ctx.variables.setdefault("CMAKE_INSTALL_DATADIR", "share")
-                        ctx.variables.setdefault("CMAKE_INSTALL_INFODIR", "share/info")
-                        ctx.variables.setdefault(
-                            "CMAKE_INSTALL_LOCALEDIR", "share/locale"
-                        )
-                        ctx.variables.setdefault("CMAKE_INSTALL_MANDIR", "share/man")
                         project_name = ctx.variables.get("PROJECT_NAME", "")
-                        ctx.variables.setdefault(
-                            "CMAKE_INSTALL_DOCDIR", f"share/doc/{project_name}"
-                        )
+                        # Like in CMake, cache entries: they're defined in all
+                        # directories once a directory includes the module.
+                        for _name, _default in (
+                            ("CMAKE_INSTALL_BINDIR", "bin"),
+                            ("CMAKE_INSTALL_SBINDIR", "sbin"),
+                            ("CMAKE_INSTALL_LIBEXECDIR", "libexec"),
+                            ("CMAKE_INSTALL_SYSCONFDIR", "etc"),
+                            ("CMAKE_INSTALL_SHAREDSTATEDIR", "com"),
+                            ("CMAKE_INSTALL_LOCALSTATEDIR", "var"),
+                            ("CMAKE_INSTALL_LIBDIR", "lib"),
+                            ("CMAKE_INSTALL_INCLUDEDIR", "include"),
+                            ("CMAKE_INSTALL_OLDINCLUDEDIR", "/usr/include"),
+                            ("CMAKE_INSTALL_DATAROOTDIR", "share"),
+                            ("CMAKE_INSTALL_DATADIR", "share"),
+                            ("CMAKE_INSTALL_INFODIR", "share/info"),
+                            ("CMAKE_INSTALL_LOCALEDIR", "share/locale"),
+                            ("CMAKE_INSTALL_MANDIR", "share/man"),
+                            ("CMAKE_INSTALL_DOCDIR", f"share/doc/{project_name}"),
+                        ):
+                            if _name not in ctx.variables:
+                                ctx.set_cache(_name, _default)
 
                         install_prefix = to_posix_path(
                             ctx.variables.get("CMAKE_INSTALL_PREFIX", "")
@@ -3227,89 +3228,7 @@ int main() {{
                 handle_find_package_handle_standard_args(ctx, cmd, args)
 
             case "install":
-                if len(args) >= 2 and args[0] == "TARGETS":
-                    targets = []
-                    destination = str(Path.home() / ".local" / "bin")
-
-                    # install(TARGETS ...) syntax has a target-name list first,
-                    # followed by option groups (LIBRARY/ARCHIVE/RUNTIME/FILE_SET/etc).
-                    # Only names before the first option keyword are real targets.
-                    install_target_keywords = {
-                        "ARCHIVE",
-                        "LIBRARY",
-                        "RUNTIME",
-                        "OBJECTS",
-                        "FRAMEWORK",
-                        "BUNDLE",
-                        "PUBLIC_HEADER",
-                        "PRIVATE_HEADER",
-                        "RESOURCE",
-                        "FILE_SET",
-                        "INCLUDES",
-                        "DESTINATION",
-                        "PERMISSIONS",
-                        "CONFIGURATIONS",
-                        "COMPONENT",
-                        "NAMELINK_COMPONENT",
-                        "OPTIONAL",
-                        "EXCLUDE_FROM_ALL",
-                        "NAMELINK_ONLY",
-                        "NAMELINK_SKIP",
-                        "EXPORT",
-                    }
-
-                    i = 1
-                    while i < len(args):
-                        token = args[i]
-                        if token in install_target_keywords:
-                            break
-                        # Like in CMake, only the target itself is installed.
-                        if not alias_rejected(
-                            ctx,
-                            cmd,
-                            token,
-                            strict,
-                            f'install TARGETS given target "{token}" which is an'
-                            " alias.",
-                        ):
-                            targets.append(token)
-                        i += 1
-
-                    # Collect per-section destinations; skip INCLUDES DESTINATION
-                    # (which is for interface headers, not file installation).
-                    # Prefer ARCHIVE > RUNTIME > LIBRARY for the final destination.
-                    _section_kws = {
-                        "ARCHIVE", "LIBRARY", "RUNTIME", "OBJECTS", "FRAMEWORK",
-                        "BUNDLE", "PUBLIC_HEADER", "PRIVATE_HEADER", "RESOURCE",
-                        "FILE_SET", "INCLUDES",
-                    }
-                    _current_section: str | None = None
-                    _destinations: dict[str | None, str] = {}
-                    i = 1
-                    while i < len(args):
-                        token = args[i]
-                        if token in _section_kws:
-                            _current_section = token
-                            i += 1
-                        elif token == "DESTINATION" and i + 1 < len(args) and _current_section != "INCLUDES":
-                            _destinations[_current_section] = ctx.expand_variables(
-                                args[i + 1], strict, cmd.line
-                            )
-                            i += 2
-                        else:
-                            i += 1
-
-                    for _preferred in ("ARCHIVE", "RUNTIME", "LIBRARY"):
-                        if _preferred in _destinations:
-                            destination = _destinations[_preferred]
-                            break
-                    else:
-                        if _destinations:
-                            destination = next(iter(_destinations.values()))
-
-                    ctx.install_targets.append(
-                        InstallTarget(targets=targets, destination=destination)
-                    )
+                parse_install(ctx, cmd, args, strict)
 
             case "export":
                 # Support export(TARGETS ... FILE <file> [NAMESPACE <ns>]) as a no-op

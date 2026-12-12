@@ -36,6 +36,9 @@ uv tool install cja
   console pool; `test-parallel` (or `cja test --parallel`) runs them in parallel instead. Test fixtures
   (`FIXTURES_SETUP`, `FIXTURES_REQUIRED`, `FIXTURES_CLEANUP`) become dependencies between the test targets, so unlike
   CTest a cleanup test doesn't run when a test requiring its fixture fails.
+* Instead of `cmake --install`, cja generates a phony `install` target that copies what `install()` lists.
+  `CMAKE_INSTALL_PREFIX` is `_builddir_/install` by default, and it's set when configuring: there is no `--prefix` or
+  `DESTDIR` for the installation.
 * Colors for compiler diagnostics are enabled by default.
 * `_builddir_/compile_commands.json` is always generated.
 * More colorful, simplified output. For example, when downloading dependencies, cja shows progress bars using

@@ -77,6 +77,10 @@ class Library:
     public_link_libraries: list[str] = field(default_factory=list)
     link_options: list[str] = field(default_factory=list)  # PRIVATE link options
     public_link_options: list[str] = field(default_factory=list)  # PUBLIC options
+    # The INTERFACE_* properties as they were set, which install(EXPORT) writes:
+    # what's in the fields above has its $<BUILD_INTERFACE:...> evaluated and
+    # its $<INSTALL_INTERFACE:...> removed. Only the ones in EXPORTED_AS_SET.
+    export_interface: dict[str, list[str]] = field(default_factory=dict)
     properties: dict[str, str] = field(default_factory=dict)
     is_alias: bool = False
     alias_for: str | None = None
@@ -174,12 +178,67 @@ class ImportedTarget:
         return location.replace("\\", "/") if location else None
 
 
+# The properties that Library.export_interface records
+EXPORTED_AS_SET = frozenset(
+    {
+        "INTERFACE_INCLUDE_DIRECTORIES",
+        "INTERFACE_COMPILE_DEFINITIONS",
+        "INTERFACE_LINK_LIBRARIES",
+    }
+)
+
+
 @dataclass
 class InstallTarget:
-    """An installation target."""
+    """What an install(TARGETS) installs."""
 
     targets: list[str]
+    # Of all kinds of files, unless ``destinations`` has one for the kind
     destination: str
+    # By the kind of file: RUNTIME, LIBRARY or ARCHIVE
+    destinations: dict[str, str] = field(default_factory=dict)
+    # The directories of INCLUDES DESTINATION, which exported targets get
+    includes: list[str] = field(default_factory=list)
+    export: str = ""
+    # The source directory that the command is in
+    directory: Path | None = None
+
+
+@dataclass
+class InstallFiles:
+    """What an install(FILES) or install(PROGRAMS) installs."""
+
+    files: list[str]
+    destination: str
+    rename: str = ""
+    programs: bool = False
+    optional: bool = False
+    directory: Path | None = None
+
+
+@dataclass
+class InstallDirectory:
+    """What an install(DIRECTORY) installs."""
+
+    directories: list[str]
+    destination: str
+    # Only the files that match one of the patterns
+    files_matching: bool = False
+    # (pattern, whether it's a regular expression, whether it excludes)
+    patterns: list[tuple[str, bool, bool]] = field(default_factory=list)
+    optional: bool = False
+    directory: Path | None = None
+
+
+@dataclass
+class InstallExport:
+    """The file of imported targets that an install(EXPORT) installs."""
+
+    name: str
+    destination: str
+    namespace: str = ""
+    file: str = ""
+    directory: Path | None = None
 
 
 # Target properties that are stored in fields of Library and Executable instead
