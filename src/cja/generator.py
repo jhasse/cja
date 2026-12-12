@@ -29,7 +29,13 @@ from .find_commands import find_library_affixes
 from .ninja_syntax import Writer, escape
 from .parser import Command
 from .syntax import Test
-from .targets import BuildEventCommand, Executable, ImportedTarget, Library
+from .targets import (
+    BuildEventCommand,
+    Executable,
+    ImportedTarget,
+    Library,
+    imported_property,
+)
 from .utils import (
     CompileLanguageNeeded,
     TargetInfo,
@@ -1097,17 +1103,16 @@ def _is_system_dependency(
 ) -> bool:
     """Whether a consumer gets the INTERFACE_INCLUDE_DIRECTORIES of a target as system ones.
 
-    Like in CMake, that's the case if the target's SYSTEM property is set.
-    Imported targets default to it, unless the older IMPORTED_NO_SYSTEM is set
-    or the consumer has set NO_SYSTEM_FROM_IMPORTED.
+    Like in CMake, that's the case if the target's SYSTEM property is set,
+    which is the default of imported targets. Not for them if the older
+    IMPORTED_NO_SYSTEM is set or the consumer has set NO_SYSTEM_FROM_IMPORTED.
     """
-    if not imported:
-        return is_truthy(properties.get("SYSTEM", ""))
-    if is_truthy(consumer.get("NO_SYSTEM_FROM_IMPORTED", "")):
+    if not is_truthy(properties.get("SYSTEM", "ON" if imported else "")):
         return False
-    if "SYSTEM" in properties:
-        return is_truthy(properties["SYSTEM"])
-    return not is_truthy(properties.get("IMPORTED_NO_SYSTEM", ""))
+    return not imported or not (
+        is_truthy(consumer.get("NO_SYSTEM_FROM_IMPORTED", ""))
+        or is_truthy(properties.get("IMPORTED_NO_SYSTEM", ""))
+    )
 
 
 def _system_include_directories(
@@ -1136,8 +1141,7 @@ def _system_include_directories(
         lib = ctx.get_library(name)
         if lib:
             dirs.extend(lib.public_system_include_directories)
-            imported = is_truthy(lib.properties.get("IMPORTED", ""))
-            if _is_system_dependency(lib.properties, imported, consumer):
+            if _is_system_dependency(lib.properties, lib.imported, consumer):
                 dirs.extend(lib.public_include_directories)
     system_dirs: set[str] = set()
     for d in dirs:
@@ -1826,12 +1830,39 @@ def generate_ninja(
             postfix = props.get(f"{build_type}_POSTFIX", "")
             return directory, ninja_dir, prefix, name, postfix, suffix
 
+        def _file_node(path: str) -> str:
+            """The ninja node of a file that's given by its absolute path:
+            like the outputs of custom commands, below $builddir if it's in
+            the build directory."""
+            relative = make_relative(path, ctx.build_dir)
+            if relative == path:
+                return path
+            return "$builddir" if relative == "." else f"$builddir/{relative}"
+
         # Pre-compute target file directories and paths for the
         # $<TARGET_FILE_DIR:...> and $<TARGET_FILE:...> genex
         target_file_dirs: dict[str, str] = {}
         target_files: dict[str, str] = {}
+        # Imported libraries are linked from where they are: the files of
+        # the ones that have one
+        imported_libraries: dict[str, str] = {}
         for target in (*ctx.executables, *ctx.libraries):
             if isinstance(target, Library) and target.is_alias:
+                continue
+            if (
+                isinstance(target, Library)
+                and target.imported
+                and target.lib_type not in ("OBJECT", "INTERFACE")
+            ):
+                location = target.imported_location(build_type)
+                if location:
+                    target_files[target.name] = _file_node(location)
+                    target_file_dirs[target.name] = _file_node(
+                        location.rpartition("/")[0]
+                    )
+                linked = target.imported_file(build_type)
+                if linked:
+                    imported_libraries[target.name] = linked
                 continue
             _, ninja_dir, file_name = _target_output(target)
             target_file_dirs[target.name] = ninja_dir
@@ -1880,7 +1911,24 @@ def generate_ninja(
                 target_type = "EXECUTABLE"
             else:
                 target_type = f"{target.lib_type}_LIBRARY"
-            if target.name in target_files:
+            if isinstance(target, Library) and target.imported:
+                location = (
+                    target.imported_location(build_type)
+                    if target.name in target_files
+                    else None
+                )
+                if location:
+                    # The parts of the name that the file has
+                    directory, _, file_name = location.rpartition("/")
+                    prefix = "lib" if file_name.startswith("lib") else ""
+                    suffix = PurePath(file_name).suffix
+                    base_name = file_name[len(prefix) : len(file_name) - len(suffix)]
+                    target_infos[target.name] = TargetInfo(
+                        target_type, directory, prefix, base_name, "", suffix, imported=True
+                    )
+                else:
+                    target_infos[target.name] = TargetInfo(target_type, imported=True)
+            elif target.name in target_files:
                 directory, _, prefix, base_name, postfix, suffix = _target_file_parts(
                     target
                 )
@@ -1939,13 +1987,27 @@ def generate_ninja(
                     return ct.name
             return None
 
-        def _target_order_only(dep_names: list[str]) -> list[str]:
-            """Resolve a list of target-name dependencies to ninja nodes."""
+        def _target_order_only(
+            dep_names: list[str], seen: frozenset[str] = frozenset()
+        ) -> list[str]:
+            """Resolve a list of target-name dependencies to ninja nodes.
+
+            Like in CMake, an imported library isn't built, so it stands for
+            the targets that it depends on itself.
+            """
             nodes: list[str] = []
             for name in dep_names:
-                node = _resolve_target_dep(name)
-                if node is not None and node not in nodes:
-                    nodes.append(node)
+                lib = ctx.get_library(name)
+                if lib is not None and lib.imported:
+                    resolved = (
+                        []
+                        if lib.name in seen
+                        else _target_order_only(lib.dependencies, seen | {lib.name})
+                    )
+                else:
+                    node = _resolve_target_dep(name)
+                    resolved = [] if node is None else [node]
+                nodes.extend(node for node in resolved if node not in nodes)
             return nodes
 
         # Generate custom command rule
@@ -2031,6 +2093,7 @@ def generate_ninja(
             target_files_abs[target.name]: target_files[target.name]
             for target in (*ctx.executables, *ctx.libraries)
             if target.name in target_files
+            and not (isinstance(target, Library) and target.imported)
         }
 
         def _write_generated_file(generated: GeneratedFile) -> None:
@@ -2084,7 +2147,7 @@ def generate_ninja(
             """The ninja node of the file of a target that is built here, by
             its name or an alias. None for others, e.g. imported targets."""
             target = ctx.get_executable(name) or ctx.get_library(name)
-            if target is None:
+            if target is None or (isinstance(target, Library) and target.imported):
                 return None
             return post_build_steps.get(target.name) or target_files.get(target.name)
 
@@ -2532,13 +2595,90 @@ def generate_ninja(
                 ordered.extend(members * 2 if len(members) > 1 else members)
             return ordered
 
+        def _add_gtest_fallback_includes(
+            flags: list[str], system_dirs: set[str] | None
+        ) -> None:
+            """Add the include directories of the imported targets of a
+            FindGTest module that only sets GTEST_INCLUDE_DIRS. With
+            system_dirs, they are system ones and added to it."""
+            for inc_dir in ctx.variables.get("GTEST_INCLUDE_DIRS", "").split(";"):
+                if inc_dir:
+                    flags.append(_include_flag(inc_dir, ctx.source_dir))
+                    if system_dirs is not None:
+                        system_dirs.add(inc_dir)
+
+        def _gtest_fallback_libraries(name: str) -> list[str]:
+            """What's linked for the imported targets of a FindGTest module
+            that only sets GTEST_LIBRARIES and GTEST_MAIN_LIBRARIES.
+
+            In config mode these name the imported targets, which have an
+            IMPORTED_LOCATION.
+            """
+            gtest_vars = {
+                "GTest::gtest_main": ("GTEST_MAIN_LIBRARIES", "GTEST_LIBRARIES"),
+                "GTest::gtest": ("GTEST_LIBRARIES",),
+            }.get(name, ())
+            return [
+                lib
+                for var in gtest_vars
+                for lib in ctx.variables.get(var, "").split(";")
+                if lib and "::" not in lib
+            ]
+
+        # The imported libraries without a file that have been reported
+        reported_imported: set[str] = set()
+
+        def _link_imported_library(
+            library: Library, link_flags: list[str], link_depends: list[str]
+        ) -> None:
+            """Link an imported library: the file that its IMPORTED_LOCATION
+            is set to, which the target that links it depends on.
+
+            Like in CMake, that's the one of the build type if there are
+            several. CMake doesn't generate without one, which is a warning
+            here, or with --strict an error too.
+            """
+            linked = imported_libraries.get(library.name)
+            if linked is None:
+                fallback = _gtest_fallback_libraries(library.name)
+                link_flags.extend(fallback)
+                if fallback or library.name in reported_imported:
+                    return
+                reported_imported.add(library.name)
+                loc = format_origin(library.defined_file, library.defined_line)
+                label = error_label if strict else warning_label
+                if strict or not ctx.quiet:
+                    print(
+                        f"{loc}: {label} IMPORTED_LOCATION not set for imported target"
+                        f' "{library.name}".',
+                        file=sys.stderr,
+                    )
+                if strict:
+                    raise SystemExit(1)
+                return
+            framework_flags = framework_link_flags(linked)
+            if framework_flags:
+                link_flags.extend(framework_flags)
+                return
+            link_flags.append(_quote_if_spaced(linked))
+            # Linked again when the file changes, and after what makes it if
+            # that's a command of this build. Not a file that isn't there:
+            # the linker may still find it, e.g. in the SDK on macOS.
+            node = _file_node(linked)
+            if node not in link_depends and (
+                node in output_origins or Path(linked).exists()
+            ):
+                link_depends.append(node)
+
         def link_libraries_inputs_and_flags(
             target: Library | Executable, expanded_link_libraries: list[str]
-        ) -> tuple[list[str], list[str]]:
+        ) -> tuple[list[str], list[str], list[str]]:
             """Link inputs (archives, objects) and flags for linking a target
-            against its (ordered) link libraries."""
+            against its (ordered) link libraries, and the files of imported
+            libraries among the flags that it depends on."""
             link_inputs: list[str] = []
             link_flags: list[str] = []
+            link_depends: list[str] = []
 
             # Propagate link directories from dependencies
             raw_link_directories = list(target.link_directories)
@@ -2582,6 +2722,8 @@ def generate_ninja(
                 if lib_name in object_lib_objects:
                     # Object library: add object files directly
                     link_inputs.extend(object_lib_objects[lib_name])
+                elif linked_lib and linked_lib.imported:
+                    _link_imported_library(linked_lib, link_flags, link_depends)
                 elif lib_name in built_target_files:
                     # Like CMake, the file of a target among the libraries,
                     # e.g. from $<TARGET_FILE:...>, is built before linking.
@@ -2594,18 +2736,7 @@ def generate_ninja(
                     imported = ctx.imported_targets[lib_name]
                     if imported.libs:
                         link_flags.append(_format_imported_flags(imported.libs))
-                    gtest_vars = {
-                        "GTest::gtest_main": ("GTEST_MAIN_LIBRARIES", "GTEST_LIBRARIES"),
-                        "GTest::gtest": ("GTEST_LIBRARIES",),
-                    }.get(lib_name, ())
-                    for var in gtest_vars:
-                        # In config mode these name the imported targets, whose
-                        # IMPORTED_LOCATION is already in imported.libs.
-                        link_flags.extend(
-                            lib
-                            for lib in ctx.variables.get(var, "").split(";")
-                            if lib and "::" not in lib
-                        )
+                    link_flags.extend(_gtest_fallback_libraries(lib_name))
                 else:
                     # Generic library name or path
                     if (
@@ -2634,12 +2765,14 @@ def generate_ninja(
                     dict.fromkeys(
                         to_posix_path(os.path.abspath(_target_output(linked_lib)[0]))
                         for linked_lib in map(ctx.get_library, expanded_link_libraries)
-                        if linked_lib and linked_lib.lib_type == "SHARED"
+                        if linked_lib
+                        and linked_lib.lib_type == "SHARED"
+                        and not linked_lib.imported
                     )
                 )
                 if rpath:
                     link_flags.append(_quote_if_spaced(f"-Wl,-rpath,{rpath}"))
-            return link_inputs, link_flags
+            return link_inputs, link_flags, link_depends
 
         def _collect_directory_property_chain(
             target_dir: Path, prop_name: str
@@ -2772,7 +2905,9 @@ def generate_ninja(
                 if library is not None and library.name in library_objects:
                     objects.extend(library_objects[library.name])
                     continue
-                if library is None and name in ctx.imported_targets:
+                if (library is None and name in ctx.imported_targets) or (
+                    library is not None and library.imported
+                ):
                     # Like CMake, which knows no objects of an imported library
                     # either, unless it's an object library.
                     continue
@@ -2850,7 +2985,8 @@ def generate_ninja(
 
             That's its LINKER_LANGUAGE property, or CXX if it or a static
             library that it links has C++ sources: what it links of them may
-            need the C++ runtime.
+            need the C++ runtime. An imported library names the languages of
+            its sources with IMPORTED_LINK_INTERFACE_LANGUAGES.
             """
             if target.name not in link_languages:
                 language = target.properties.get("LINKER_LANGUAGE", "")
@@ -2858,7 +2994,20 @@ def generate_ninja(
                     languages = _languages_of_sources(target)
                     for name in order_link_libraries(target.name, target.link_libraries):
                         library = ctx.get_library(name)
-                        if library is not None and library.lib_type in ("STATIC", "OBJECT"):
+                        if library is None:
+                            continue
+                        if library.imported:
+                            languages.update(
+                                (
+                                    imported_property(
+                                        library.properties,
+                                        "IMPORTED_LINK_INTERFACE_LANGUAGES",
+                                        build_type,
+                                    )
+                                    or ""
+                                ).split(";")
+                            )
+                        elif library.lib_type in ("STATIC", "OBJECT"):
                             languages |= _languages_of_sources(library)
                     language = "CXX" if "CXX" in languages else "C"
                 link_languages[target.name] = language
@@ -3104,6 +3253,20 @@ def generate_ninja(
                 continue
             if lib.lib_type == "INTERFACE":
                 # Interface libraries are usage requirements only.
+                continue
+            if lib.imported:
+                # Not built here. The objects of an object library are files
+                # from elsewhere, too.
+                if lib.lib_type == "OBJECT":
+                    imported_objects = [
+                        _file_node(obj)
+                        for obj in (
+                            lib.imported_location(build_type, "IMPORTED_OBJECTS") or ""
+                        ).split(";")
+                        if obj
+                    ]
+                    library_objects[lib.name] = imported_objects
+                    object_lib_objects[lib.name] = imported_objects
                 continue
             objects: list[str] = []
 
@@ -3424,8 +3587,10 @@ def generate_ninja(
             n.newline()
 
         for lib, lib_name, link_rule, objects, order_only, runtime_flag in shared_links:
-            lib_link_inputs, lib_link_flags = link_libraries_inputs_and_flags(
-                lib, order_link_libraries(lib.name, lib.link_libraries)
+            lib_link_inputs, lib_link_flags, lib_link_depends = (
+                link_libraries_inputs_and_flags(
+                    lib, order_link_libraries(lib.name, lib.link_libraries)
+                )
             )
             objects = [*objects, *_target_objects(lib, lib_link_inputs)]
             if runtime_flag:
@@ -3447,7 +3612,11 @@ def generate_ninja(
                 lib_name,
                 link_rule,
                 [*objects, *lib_link_inputs],
-                implicit=_pre_link_step(lib, [*objects, *lib_link_inputs]) or None,
+                implicit=[
+                    *_pre_link_step(lib, [*objects, *lib_link_inputs]),
+                    *lib_link_depends,
+                ]
+                or None,
                 order_only=order_only or None,
                 variables=lib_link_variables or None,
             )
@@ -3560,6 +3729,19 @@ def generate_ninja(
                         exe_compile_options_raw.append(option)
                         for option_flags in _compile_options(ctx, option, exe.name):
                             _add_option_flags(compile_flags, option_flags)
+                    if (
+                        linked_lib.imported
+                        and linked_lib.name.startswith("GTest::")
+                        and not linked_lib.public_include_directories
+                    ):
+                        _add_gtest_fallback_includes(
+                            compile_flags,
+                            exe_system_dirs
+                            if _is_system_dependency(
+                                linked_lib.properties, True, exe.properties
+                            )
+                            else None,
+                        )
                 # Check for cflags from imported targets
                 if lib_name in ctx.imported_targets:
                     imported = ctx.imported_targets[lib_name]
@@ -3569,26 +3751,22 @@ def generate_ninja(
                         )
                         if flag and flag not in compile_flags:
                             compile_flags.append(flag)
-                    imported_system = _is_system_dependency(
-                        imported.properties, True, exe.properties
+                    imported_system_dirs = (
+                        exe_system_dirs
+                        if _is_system_dependency(
+                            imported.properties, True, exe.properties
+                        )
+                        else None
                     )
                     if imported.cflags:
                         _add_imported_cflags(
                             compile_flags,
                             imported,
-                            exe_system_dirs if imported_system else None,
+                            imported_system_dirs,
                             ctx.source_dir,
                         )
                     elif lib_name.startswith("GTest::"):
-                        gtest_includes = ctx.variables.get("GTEST_INCLUDE_DIRS", "")
-                        if gtest_includes:
-                            for inc_dir in gtest_includes.split(";"):
-                                if inc_dir:
-                                    compile_flags.append(
-                                        _include_flag(inc_dir, ctx.source_dir)
-                                    )
-                                    if imported_system:
-                                        exe_system_dirs.add(inc_dir)
+                        _add_gtest_fallback_includes(compile_flags, imported_system_dirs)
             _move_system_includes_last(
                 compile_flags, exe_system_dirs, ctx.source_dir, implicit_include_dirs
             )
@@ -3731,7 +3909,7 @@ def generate_ninja(
                 )
 
             # Add linked libraries to inputs
-            lib_link_inputs, link_flags = link_libraries_inputs_and_flags(
+            lib_link_inputs, link_flags, link_depends = link_libraries_inputs_and_flags(
                 exe, expanded_link_libraries
             )
             link_inputs = [
@@ -3808,7 +3986,7 @@ def generate_ninja(
                 exe_name,
                 link_rule,
                 link_inputs,
-                implicit=_pre_link_step(exe, link_inputs) or None,
+                implicit=[*_pre_link_step(exe, link_inputs), *link_depends] or None,
                 order_only=exe_order_only or None,
                 variables=variables if variables else None,
             )
@@ -3869,6 +4047,18 @@ def generate_ninja(
             target_files_resolved: dict[str, str] = {}
             for target in (*ctx.executables, *ctx.libraries):
                 if isinstance(target, Library) and target.is_alias:
+                    continue
+                if (
+                    isinstance(target, Library)
+                    and target.imported
+                    and target.lib_type not in ("OBJECT", "INTERFACE")
+                ):
+                    # An imported library is where it is.
+                    if target.name in target_files:
+                        target_file_dirs_resolved[target.name] = target_file_dirs_abs[
+                            target.name
+                        ]
+                        target_files_resolved[target.name] = target_files_abs[target.name]
                     continue
                 directory, _, file_name = _target_output(target)
                 target_file_dirs_resolved[target.name] = directory

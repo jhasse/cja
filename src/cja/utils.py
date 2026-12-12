@@ -682,7 +682,7 @@ class TargetInfo:
     """What generator expressions about a target need to know of it."""
 
     # Like the TYPE property, e.g. STATIC_LIBRARY, or UNKNOWN for an imported
-    # target that isn't an executable
+    # target that only carries flags
     type: str
     # Its file, if it has one: the absolute path of its directory and the
     # parts of its name
@@ -691,6 +691,9 @@ class TargetInfo:
     base_name: str = ""
     postfix: str = ""
     suffix: str = ""
+    # Whether it's an imported library of add_library(), whose file is the
+    # one that its IMPORTED_LOCATION is set to
+    imported: bool = False
 
     @property
     def file_name(self) -> str:
@@ -705,7 +708,7 @@ class TargetInfo:
         if kind == "":
             return True
         if kind in ("LINKER_", "LINKER_LIBRARY_"):
-            return self.type == "STATIC_LIBRARY" or (
+            return self.type in ("STATIC_LIBRARY", "UNKNOWN_LIBRARY") or (
                 self.type in ("SHARED_LIBRARY", "MODULE_LIBRARY") and not dll_platform
             )
         if kind == "SONAME_":
@@ -854,8 +857,13 @@ def strip_generator_expressions(
         if info is None:
             return invalid(content, f'No target "{target_name}"')
         if info.type == "UNKNOWN":
-            # The file of an imported library, which cja doesn't know
+            # The file of an imported target that only carries flags, which
+            # cja doesn't know
             return unsupported(content)
+        if info.imported and info.type not in ("INTERFACE_LIBRARY", "OBJECT_LIBRARY"):
+            return invalid(
+                content, f'IMPORTED_LOCATION not set for imported target "{target_name}".'
+            )
         return invalid(content, f'Target "{target_name}" is not an executable or library.')
 
     def eval_genex_content(content: str) -> str:

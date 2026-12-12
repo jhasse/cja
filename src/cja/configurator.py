@@ -134,6 +134,7 @@ from .utils import (
     split_flags,
     split_unquoted_list_args,
     status_marker,
+    strip_generator_expressions,
     to_posix_path,
     write_if_changed,
 )
@@ -198,6 +199,7 @@ def _check_source_compiles(
     while required_libraries:
         lib = required_libraries.pop(0)
         imported = ctx.imported_targets.get(lib)
+        library = ctx.get_library(lib)
         if imported is not None:
             # An imported target stands for its usage requirements
             if lib not in seen_imported:
@@ -205,6 +207,35 @@ def _check_source_compiles(
                 imported_cflags.extend(split_flags(imported.cflags))
                 translated_libraries.extend(split_flags(imported.libs))
                 required_libraries[:0] = imported.link_targets
+        elif library is not None and library.imported:
+            # The same of an imported library, and its file
+            if library.name not in seen_imported:
+                seen_imported.add(library.name)
+
+                def _usage(values: list[str]) -> list[str]:
+                    evaluated = [
+                        strip_generator_expressions(
+                            value, ctx.variables, compile_language=language
+                        )
+                        for value in values
+                    ]
+                    return [item for value in evaluated for item in value.split(";") if item]
+
+                imported_cflags.extend(
+                    f"-I{d}" for d in _usage(library.public_include_directories)
+                )
+                imported_cflags.extend(
+                    f"-D{d}" for d in _usage(library.public_compile_definitions)
+                )
+                imported_cflags.extend(_usage(library.public_compile_options))
+                linked = (
+                    None
+                    if library.lib_type in ("INTERFACE", "OBJECT")
+                    else library.imported_file(ctx.variables.get("CMAKE_BUILD_TYPE", ""))
+                )
+                if linked:
+                    translated_libraries.append(linked)
+                required_libraries[:0] = _usage(library.public_link_libraries)
         elif lib.startswith("-") or "/" in lib or os.sep in lib:
             translated_libraries.append(lib)
         elif lib.lower().endswith(".lib") and Path(lib).name == lib:

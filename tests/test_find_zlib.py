@@ -51,7 +51,7 @@ def test_find_zlib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ctx.variables["ZLIB_VERSION"] == "1.3.1"
     assert Path(ctx.variables["ZLIB_INCLUDE_DIRS"]) == prefix / "include"
     assert Path(ctx.variables["ZLIB_LIBRARIES"]) == prefix / "lib" / "libz.a"
-    assert "ZLIB::ZLIB" in ctx.imported_targets
+    assert ctx.target_exists("ZLIB::ZLIB")
     assert f"{prefix.as_posix()}/lib/libz.a" in (source / "build.ninja").read_text()
 
 
@@ -110,7 +110,7 @@ def test_find_zlib_version_too_old(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
 
     assert ctx.variables["ZLIB_FOUND"] == "FALSE"
-    assert "ZLIB::ZLIB" not in ctx.imported_targets
+    assert not ctx.target_exists("ZLIB::ZLIB")
 
 
 def test_find_zlib_required_version_too_old(

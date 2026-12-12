@@ -306,7 +306,7 @@ def test_imported_include_directories_are_system(tmp_path: Path) -> None:
         f' "${{CMAKE_SOURCE_DIR}}/iface;{implicit.as_posix()}")\n'
         "add_library(unknown UNKNOWN IMPORTED)\n"
         "set_target_properties(unknown PROPERTIES INTERFACE_INCLUDE_DIRECTORIES"
-        " ${CMAKE_SOURCE_DIR}/unknown)\n"
+        " ${CMAKE_SOURCE_DIR}/unknown IMPORTED_LOCATION /opt/libunknown.a)\n"
         "add_library(not_system INTERFACE IMPORTED)\n"
         "set_target_properties(not_system PROPERTIES INTERFACE_INCLUDE_DIRECTORIES"
         " ${CMAKE_SOURCE_DIR}/not_system SYSTEM OFF)\n"
@@ -335,7 +335,7 @@ def test_imported_include_directories_are_system(tmp_path: Path) -> None:
     assert include_flags(content, "no_system_main.o") == [
         "-Iiface",
         "-Iimplicit",
-        f"-I{(tmp_path / 'unknown').as_posix()}",
+        "-Iunknown",
     ]
 
 

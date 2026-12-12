@@ -438,6 +438,8 @@ class BuildContext:
                 return to_posix_path(target.source_dir) if target.source_dir else None
             if prop == "BINARY_DIR":
                 return target.binary_dir or None
+            if prop == "LOCATION" and lib is not None and lib.imported:
+                return lib.imported_location(self.variables.get("CMAKE_BUILD_TYPE", ""))
             field_name = TARGET_PROPERTY_FIELDS.get(prop)
             if field_name is not None and hasattr(target, field_name):
                 values: list[str] = getattr(target, field_name)

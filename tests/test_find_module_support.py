@@ -211,9 +211,10 @@ def test_set_property_on_imported_target(tmp_path: Path) -> None:
         ),
     )
 
-    imported = ctx.imported_targets["Foo::foo"]
-    assert "-lm" in split_flags(imported.libs)
-    assert any(t.startswith("-I") and "inc" in t for t in split_flags(imported.cflags))
+    imported = ctx.get_library("Foo::foo")
+    assert imported is not None
+    assert imported.public_link_libraries == ["-lm"]
+    assert [Path(d).name for d in imported.public_include_directories] == ["inc"]
 
 
 def test_imported_interface_link_libraries_propagate_other_targets(
@@ -242,9 +243,10 @@ def test_imported_interface_link_libraries_propagate_other_targets(
         ),
     )
 
-    foo = ctx.imported_targets["Foo::foo"]
-    assert split_flags(foo.libs) == ["/x/libfoo.a"]
-    assert foo.link_targets == ["Foo::bar"]
+    foo = ctx.get_library("Foo::foo")
+    assert foo is not None
+    assert foo.imported_file("Debug") == "/x/libfoo.a"
+    assert foo.public_link_libraries == ["Foo::bar"]
 
 
 def test_imported_link_flag_strings_are_split(tmp_path: Path) -> None:
@@ -264,7 +266,6 @@ def test_imported_link_flag_strings_are_split(tmp_path: Path) -> None:
         ("target_link_libraries", ["app", "PRIVATE", "Bar::bar"]),
     )
 
-    assert split_flags(ctx.imported_targets["Bar::bar"].libs) == ["-L/x/lib", "-lbar"]
     ninja_path = tmp_path / "build.ninja"
     generate_ninja(ctx, ninja_path, "build")
     assert " -L/x/lib -lbar" in ninja_path.read_text()
@@ -272,7 +273,7 @@ def test_imported_link_flag_strings_are_split(tmp_path: Path) -> None:
 
 def test_imported_location_uses_forward_slashes(tmp_path: Path) -> None:
     """On Windows, IMPORTED_LOCATION built from CMAKE_CURRENT_LIST_DIR has
-    backslashes; like find_* results, it's stored with forward slashes."""
+    backslashes; like find_* results, it's linked with forward slashes."""
     ctx = _ctx(tmp_path)
     _run(
         ctx,
@@ -288,9 +289,9 @@ def test_imported_location_uses_forward_slashes(tmp_path: Path) -> None:
         ),
     )
 
-    assert split_flags(ctx.imported_targets["Foo::foo"].libs) == [
-        "C:/pkg/lib/cmake/Foo/libfoo.a"
-    ]
+    foo = ctx.get_library("Foo::foo")
+    assert foo is not None
+    assert foo.imported_file("Release") == "C:/pkg/lib/cmake/Foo/libfoo.a"
 
 
 def test_imported_link_targets_resolved_at_generation(tmp_path: Path) -> None:

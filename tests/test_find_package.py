@@ -239,19 +239,16 @@ def test_find_package_gtest_alias_imported_targets(
     ]
     process_commands(commands, ctx)
 
-    assert "GTest::gtest" in ctx.imported_targets
-    assert "GTest::gtest_main" in ctx.imported_targets
+    assert ctx.target_exists("GTest::gtest")
+    assert ctx.target_exists("GTest::gtest_main")
 
-    # Legacy aliases are optional depending on FindGTest module variant.
-    if "GTest::GTest" in ctx.imported_targets:
-        assert (
-            ctx.imported_targets["GTest::gtest"] == ctx.imported_targets["GTest::GTest"]
-        )
-    if "GTest::Main" in ctx.imported_targets:
-        assert (
-            ctx.imported_targets["GTest::gtest_main"]
-            == ctx.imported_targets["GTest::Main"]
-        )
+    # The legacy names stand for the modern ones.
+    legacy = ctx.get_library("GTest::GTest")
+    assert legacy is not None
+    assert legacy.public_link_libraries == ["GTest::gtest"]
+    legacy_main = ctx.get_library("GTest::Main")
+    assert legacy_main is not None
+    assert legacy_main.public_link_libraries == ["GTest::gtest_main"]
 
 
 def test_find_package_gtest_from_module_path(tmp_path: Path) -> None:
@@ -285,8 +282,8 @@ def test_find_package_gtest_from_module_path(tmp_path: Path) -> None:
     assert ctx.variables["GTEST_INCLUDE_DIR"] == "/usr/include"
     assert ctx.variables["GTEST_LIBRARIES"] == "/usr/lib/libgtest.a"
     assert ctx.variables["GTEST_MAIN_LIBRARIES"] == "/usr/lib/libgtest_main.a"
-    assert "GTest::gtest" in ctx.imported_targets
-    assert "GTest::gtest_main" in ctx.imported_targets
+    assert ctx.target_exists("GTest::gtest")
+    assert ctx.target_exists("GTest::gtest_main")
 
 
 def test_find_package_gtest_required_failure_from_module(tmp_path: Path) -> None:
@@ -356,16 +353,16 @@ def test_find_package_threads_link(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not has_pkg_config_gtest(), reason="gtest not found via pkg-config")
 def test_find_package_gtest_imported_target() -> None:
-    """Test find_package(GTest) creates GTest::gtest imported target with cflags."""
+    """Test find_package(GTest) creates the imported library GTest::gtest."""
     ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
     commands = [Command(name="find_package", args=["GTest"], line=1)]
     process_commands(commands, ctx)
 
-    assert "GTest::gtest" in ctx.imported_targets
-    target = ctx.imported_targets["GTest::gtest"]
-    # Should have libs (link flags)
-    assert target.libs
-    # cflags may or may not be set depending on pkg-config output
+    target = ctx.get_library("GTest::gtest")
+    assert target is not None
+    assert target.imported
+    # Should have a file to link
+    assert target.imported_file("Debug")
 
 
 @pytest.mark.skipif(not has_pkg_config_webp(), reason="WebP not found via pkg-config")

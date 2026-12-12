@@ -2,6 +2,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def imported_property(
+    properties: dict[str, str], name: str, build_type: str
+) -> str | None:
+    """A property of an imported target that can be set per configuration,
+    e.g. IMPORTED_LOCATION.
+
+    Like in CMake, that's <name>_<CONFIG> of the build type, else <name>,
+    else the one of the first configuration in IMPORTED_CONFIGURATIONS that
+    has it. Unlike CMake, any other configuration will do after that: cja
+    builds for Debug by default, while a package may only have set
+    IMPORTED_LOCATION_RELEASE.
+    """
+    configurations = properties.get("IMPORTED_CONFIGURATIONS", "")
+    suffixes = [f"_{build_type}", "", *(f"_{c}" for c in configurations.split(";"))]
+    for suffix in suffixes:
+        value = properties.get(f"{name}{suffix.upper()}")
+        if value:
+            return value
+    return next(
+        (value for key, value in properties.items() if key.startswith(f"{name}_") and value),
+        None,
+    )
+
+
 @dataclass
 class BuildEventCommand:
     """A command of add_custom_command(TARGET ... PRE_BUILD|PRE_LINK|POST_BUILD)."""
@@ -17,7 +41,9 @@ class Library:
 
     name: str
     sources: list[str]
-    lib_type: str = "STATIC"  # STATIC, SHARED, OBJECT, MODULE, or INTERFACE
+    # STATIC, SHARED, OBJECT, MODULE, or INTERFACE. An imported one can be
+    # UNKNOWN, too.
+    lib_type: str = "STATIC"
     # INTERFACE/PUBLIC sources, compiled into every target that uses this library
     interface_sources: list[str] = field(default_factory=list)
     defined_file: Path | None = None
@@ -61,6 +87,35 @@ class Library:
     # Files that the PRE_BUILD and PRE_LINK commands may write
     pre_link_byproducts: list[str] = field(default_factory=list)
 
+    @property
+    def imported(self) -> bool:
+        """Whether it's from add_library(... IMPORTED): a file from elsewhere
+        that isn't built here."""
+        return self.properties.get("IMPORTED") == "TRUE"
+
+    def imported_location(
+        self, build_type: str, name: str = "IMPORTED_LOCATION"
+    ) -> str | None:
+        """The file of an imported library, or with ``name`` another file of
+        it that's set per configuration."""
+        value = imported_property(self.properties, name, build_type)
+        return value.replace("\\", "/") if value else None
+
+    def imported_file(self, build_type: str) -> str | None:
+        """The file that's linked for an imported library.
+
+        Like in CMake, that's the import library of a shared one if it has
+        one, and its location otherwise.
+        """
+        names = ["IMPORTED_LOCATION", "IMPORTED_IMPLIB"]
+        if self.lib_type == "SHARED":
+            names.reverse()
+        for name in names:
+            value = self.imported_location(build_type, name)
+            if value:
+                return value
+        return None
+
 
 @dataclass
 class Executable:
@@ -97,7 +152,11 @@ class Executable:
 
 @dataclass
 class ImportedTarget:
-    """An imported target (e.g., from find_package)."""
+    """An imported target that only carries flags, e.g. from pkg-config or one
+    of cja's own find_package() implementations, or an imported executable.
+
+    The imported libraries of add_library() are Library objects instead.
+    """
 
     cflags: str = ""  # Compile flags (e.g., -I/path/to/include)
     libs: str = ""  # Link flags (e.g., -lgtest -pthread)
@@ -110,19 +169,9 @@ class ImportedTarget:
     executable: bool = False
 
     def location(self, build_type: str) -> str | None:
-        """The file of an imported executable.
-
-        Like in CMake, that's IMPORTED_LOCATION_<CONFIG> of the build type,
-        else IMPORTED_LOCATION, else the one of the first configuration in
-        IMPORTED_CONFIGURATIONS.
-        """
-        configurations = self.properties.get("IMPORTED_CONFIGURATIONS", "")
-        suffixes = [f"_{build_type}", "", *(f"_{c}" for c in configurations.split(";"))]
-        for suffix in suffixes:
-            location = self.properties.get(f"IMPORTED_LOCATION{suffix.upper()}")
-            if location:
-                return location.replace("\\", "/")
-        return None
+        """The file of an imported executable."""
+        location = imported_property(self.properties, "IMPORTED_LOCATION", build_type)
+        return location.replace("\\", "/") if location else None
 
 
 @dataclass

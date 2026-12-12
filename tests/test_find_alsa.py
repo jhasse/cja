@@ -43,5 +43,5 @@ def test_find_alsa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ctx.variables["ALSA_FOUND"] == "TRUE"
     assert ctx.variables["ALSA_VERSION"] == "1.2.11"
     assert Path(ctx.variables["ALSA_INCLUDE_DIR"]) == prefix / "include"
-    assert "ALSA::ALSA" in ctx.imported_targets
+    assert ctx.target_exists("ALSA::ALSA")
     assert f"{prefix.as_posix()}/lib/libasound.a" in (source / "build.ninja").read_text()

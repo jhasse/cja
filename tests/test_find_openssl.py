@@ -77,8 +77,8 @@ def test_find_openssl_basic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert ctx.variables["OPENSSL_FOUND"] == "TRUE"
     assert ctx.variables["OPENSSL_VERSION"] == "3.0.13"
     assert Path(ctx.variables["OPENSSL_INCLUDE_DIR"]) == prefix / "include"
-    assert "OpenSSL::SSL" in ctx.imported_targets
-    assert "OpenSSL::Crypto" in ctx.imported_targets
+    assert ctx.target_exists("OpenSSL::SSL")
+    assert ctx.target_exists("OpenSSL::Crypto")
 
     # Undo ninja's `$`-newline line wrapping to look at the logical lines.
     ninja = re.sub(r" \$\n\s*", " ", (source / "build.ninja").read_text())
@@ -142,12 +142,13 @@ def test_find_openssl_ssl_target_propagates_crypto(
         quiet=True,
     )
 
-    ssl = ctx.imported_targets["OpenSSL::SSL"]
-    assert "libssl.a" in ssl.libs
-    assert ssl.link_targets[0] == "OpenSSL::Crypto"
+    ssl = ctx.get_library("OpenSSL::SSL")
+    assert ssl is not None
+    assert "libssl.a" in ssl.properties["IMPORTED_LOCATION"]
+    assert ssl.public_link_libraries[0] == "OpenSSL::Crypto"
     if sys.platform.startswith("linux"):
         # Static OpenSSL needs threads on Linux, as with CMake
-        assert "Threads::Threads" in ssl.link_targets
+        assert "Threads::Threads" in ssl.public_link_libraries
     ninja = (source / "build.ninja").read_text()
     assert "libcrypto.a" in ninja
 
@@ -283,4 +284,4 @@ def test_find_openssl_missing_libraries_optional(
 
     assert ctx.variables["OpenSSL_FOUND"] == "FALSE"
     assert ctx.variables["OPENSSL_FOUND"] == "FALSE"
-    assert "OpenSSL::SSL" not in ctx.imported_targets
+    assert not ctx.target_exists("OpenSSL::SSL")

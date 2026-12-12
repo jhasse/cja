@@ -397,4 +397,6 @@ def test_imported_target_compile_features_command() -> None:
     ]
     process_commands(commands, ctx)
 
-    assert ctx.imported_targets["Foo::foo"].compile_features == ["cxx_std_17"]
+    library = ctx.get_library("Foo::foo")
+    assert library is not None
+    assert library.public_compile_features == ["cxx_std_17"]

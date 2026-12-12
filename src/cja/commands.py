@@ -974,17 +974,21 @@ def handle_target_precompile_headers(
 def _link_imported_target(
     ctx: BuildContext, imported_target: ImportedTarget, entries: list[str]
 ) -> None:
-    """Add link-library entries to an imported target.
+    """Add link-library entries to an imported target that only carries flags.
 
-    Other imported targets are kept by name and resolved at generation time,
-    because their properties may still be set later (e.g. IMPORTED_LOCATION
-    from a ``<Pkg>Targets-release.cmake`` included after the link interface).
+    Other targets are kept by name and resolved at generation time, because
+    their properties may still be set later (e.g. IMPORTED_LOCATION from a
+    ``<Pkg>Targets-release.cmake`` included after the link interface).
     """
     flags = split_flags(imported_target.libs)
     for entry in entries:
         if not entry:
             continue
-        if entry in ctx.imported_targets or "::" in entry:
+        if (
+            entry in ctx.imported_targets
+            or "::" in entry
+            or ctx.get_library(entry) is not None
+        ):
             if entry not in imported_target.link_targets:
                 imported_target.link_targets.append(entry)
         elif entry.startswith("-"):
@@ -1007,10 +1011,11 @@ def _apply_imported_target_property(
     prop_name: str,
     prop_value: str,
 ) -> None:
-    """Fold a property of an imported target into its compile/link flags.
+    """Fold a property of an imported target that isn't a library of
+    add_library() into its compile/link flags.
 
-    Imported targets only carry flags, so only the properties that map onto
-    flags are applied; all of them are kept for get_target_property() and
+    Such imported targets only carry flags, so only the properties that map
+    onto flags are applied; all of them are kept for get_target_property() and
     $<TARGET_PROPERTY:...>.
     """
     previous = imported_target.properties.get(prop_name)
@@ -2044,6 +2049,67 @@ def handle_get_filename_component(
                 ctx.variables[name] = value
 
 
+def _add_imported_library(
+    ctx: BuildContext,
+    cmd: Command,
+    name: str,
+    lib_type: str,
+    is_global: bool,
+    strict: bool,
+) -> None:
+    """Handle add_library(<name> <type> IMPORTED [GLOBAL]).
+
+    An imported library is kept as a library, so that it supports everything
+    that the ones built here do. It isn't built, but stands for a file from
+    elsewhere: the one that its IMPORTED_LOCATION is set to afterwards.
+    """
+    existing = next((lib for lib in ctx.libraries if lib.name == name), None)
+    if ctx.target_exists(name):
+        # Imported targets are only visible in the directory they're created
+        # in and below, unless they're GLOBAL. cja knows all of them
+        # everywhere, so one that isn't GLOBAL may be created again, e.g. by
+        # find_package() in another directory: it stays the one there is.
+        redeclared = (
+            existing is not None
+            and existing.imported
+            and not is_truthy(existing.properties.get("IMPORTED_GLOBAL", ""))
+        )
+        imported_target = ctx.imported_targets.get(name)
+        if redeclared or (imported_target is not None and not imported_target.executable):
+            if existing is not None and is_global:
+                existing.properties["IMPORTED_GLOBAL"] = "TRUE"
+            return
+        message = (
+            f'add_library cannot create imported target "{name}" because another'
+            " target with the same name already exists."
+        )
+        if strict:
+            ctx.print_error(message, cmd.line)
+            sys.exit(1)
+        ctx.print_warning(message, cmd.line)
+        return
+    ctx.libraries.append(
+        Library(
+            name=name,
+            sources=[],
+            lib_type=lib_type,
+            # Unlike the libraries built here, without the properties that
+            # are initialized from variables and the current directory.
+            properties={
+                "IMPORTED": "TRUE",
+                "IMPORTED_GLOBAL": "TRUE" if is_global else "FALSE",
+                "SYSTEM": "ON",
+            },
+            defined_file=ctx.current_list_file,
+            defined_line=cmd.line,
+            source_dir=ctx.current_source_dir,
+            binary_dir=ctx.variables.get(
+                "CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir)
+            ),
+        )
+    )
+
+
 def handle_add_library(
     ctx: BuildContext,
     cmd: Command,
@@ -2095,7 +2161,8 @@ def handle_add_library(
                     )
                 )
             else:
-                # Aliases of imported targets and executables aren't supported.
+                # Aliases of executables and of the imported targets that
+                # aren't from add_library() aren't supported.
                 ctx.check_unsupported_args(cmd, ["ALIAS"], strict)
             return
 
@@ -2103,30 +2170,23 @@ def handle_add_library(
         sources = args[1:]
         build_shared = ctx.variables.get("BUILD_SHARED_LIBS", "")
         lib_type = "SHARED" if is_constant_truthy(build_shared) else "STATIC"
-        if sources and sources[0] in (
-            "STATIC",
-            "SHARED",
-            "OBJECT",
-            "MODULE",
-            "INTERFACE",
-        ):
+        library_types = ["STATIC", "SHARED", "OBJECT", "MODULE", "INTERFACE"]
+        imported = "IMPORTED" in sources
+        if imported:
+            # Only an imported library can be of a type that isn't known.
+            library_types.append("UNKNOWN")
+            lib_type = "UNKNOWN"
+        if sources and sources[0] in library_types:
             lib_type = sources[0]
             sources = sources[1:]
+        if imported:
+            _add_imported_library(ctx, cmd, name, lib_type, "GLOBAL" in sources, strict)
+            return
         exclude_from_all = bool(sources) and sources[0] == "EXCLUDE_FROM_ALL"
         if exclude_from_all:
             sources = sources[1:]
-        # Imported INTERFACE libraries are kept as libraries, so that they
-        # support everything that non-imported ones do.
-        interface_imported = lib_type == "INTERFACE" and "IMPORTED" in sources
         if lib_type == "INTERFACE":
             sources = []
-
-        # add_library(<name> ... IMPORTED): treat as imported target and avoid
-        # generating a real archive for placeholder/foreign libraries.
-        if "IMPORTED" in sources:
-            if name not in ctx.imported_targets:
-                ctx.imported_targets[name] = ImportedTarget()
-            return
         resolved_sources: list[str] = []
         for source in sources:
             resolved_sources.extend(_resolve_sources(ctx, source))
@@ -2134,10 +2194,6 @@ def handle_add_library(
         default_properties = _default_target_properties(ctx)
         if exclude_from_all:
             default_properties["EXCLUDE_FROM_ALL"] = "TRUE"
-        if interface_imported:
-            # The SYSTEM directory property only applies to non-imported ones.
-            default_properties.pop("SYSTEM", None)
-            default_properties["IMPORTED"] = "TRUE"
         # Unlike executables, libraries get CMAKE_<CONFIG>_POSTFIX.
         for var_name in list(ctx.variables):
             match = re.fullmatch(r"CMAKE_(\w+)_POSTFIX", var_name)

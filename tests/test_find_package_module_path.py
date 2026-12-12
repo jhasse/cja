@@ -118,8 +118,9 @@ def test_find_package_module_imported_target_links_as_external(tmp_path: Path) -
     ]
     process_commands(commands, ctx)
 
-    assert "Foo::foo" in ctx.imported_targets
-    assert ctx.get_library("Foo::foo") is None
+    library = ctx.get_library("Foo::foo")
+    assert library is not None
+    assert library.imported
 
     ninja_file = tmp_path / "build.ninja"
     generate_ninja(ctx, ninja_file, "build")
