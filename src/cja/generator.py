@@ -607,6 +607,31 @@ def target_std_flags(
     return flags
 
 
+def default_std_flags(
+    variables: dict[str, str], lang: str, cxx_compiler: str
+) -> list[str]:
+    """The flag for the standard of ``lang`` (C or CXX) that a target created
+    now is compiled with: the one of CMAKE_<LANG>_STANDARD and
+    CMAKE_<LANG>_EXTENSIONS, which its properties are initialized from.
+    """
+    properties = {
+        f"{lang}_{name}": variables.get(f"CMAKE_{lang}_{name}", "")
+        for name in ("STANDARD", "EXTENSIONS")
+    }
+    flags = target_std_flags(properties, variables)
+    default = variables.get(f"CMAKE_{lang}_STANDARD_DEFAULT", "")
+    if lang == "CXX":
+        windows_clangxx = _is_windows_clangxx(cxx_compiler)
+        flags = [
+            _normalize_windows_clang_cxx_std(flag, windows_clangxx) for flag in flags
+        ]
+        default_flag = f"-std=gnu++{default}"
+    else:
+        default_flag = f"-std=gnu{default}"
+    # Like for a target, the standard the compiler uses anyway isn't passed.
+    return [flag for flag in flags if not default or flag != default_flag]
+
+
 def _visibility_options(properties: dict[str, str]) -> list[str]:
     """Compile options for the *_VISIBILITY_PRESET and VISIBILITY_INLINES_HIDDEN
     properties, limited to the language they're for.

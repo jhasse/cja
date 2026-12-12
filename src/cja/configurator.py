@@ -145,6 +145,24 @@ class ReturnFromFunction(Exception):
     """Exception raised to exit early from a function."""
 
 
+def _check_compile_flags(
+    ctx: "BuildContext", language: str
+) -> tuple[list[str], list[str]]:
+    """What a configure check of ``language`` is compiled with besides the
+    flags of its own, like in the project that try_compile() of CMake creates:
+    CMAKE_<LANG>_FLAGS, which come first, and the flag for CMAKE_<LANG>_STANDARD,
+    which comes after CMAKE_REQUIRED_FLAGS. The flags of a build type aren't
+    passed there either. Objective-C(++) is compiled like C(++).
+    """
+    # It imports this module
+    from .generator import default_std_flags
+
+    lang = "CXX" if language in ("CXX", "OBJCXX") else "C"
+    return (
+        split_flags(ctx.variables.get(f"CMAKE_{lang}_FLAGS", "")),
+        default_std_flags(ctx.variables, lang, ctx.cxx_compiler),
+    )
+
 
 def _check_source_compiles(
     ctx: "BuildContext",
@@ -154,7 +172,8 @@ def _check_source_compiles(
     run: bool = False,
 ) -> bool:
     """Compile (and, unless CMAKE_TRY_COMPILE_TARGET_TYPE is STATIC_LIBRARY,
-    link) a snippet of source code, honoring the CMAKE_REQUIRED_* variables.
+    link) a snippet of source code, honoring the CMAKE_REQUIRED_* variables,
+    CMAKE_<LANG>_FLAGS and CMAKE_<LANG>_STANDARD.
     With ``run``, the program is also run and has to exit with 0.
 
     Mirrors the bits of CheckCSourceCompiles/CheckCXXSourceCompiles that real
@@ -259,8 +278,11 @@ def _check_source_compiles(
     # .exe so that Windows can run it
     out_path = tmpdir / ("out.o" if compile_only else "out.exe")
 
+    language_flags, std_flags = _check_compile_flags(ctx, language)
     cmd: list[str] = [compiler]
+    cmd.extend(language_flags)
     cmd.extend(required_flags)
+    cmd.extend(std_flags)
     cmd.extend(required_defs)
     cmd.extend(imported_cflags)
     for inc in required_includes:
@@ -2030,8 +2052,18 @@ def process_commands(
                             f.write(b"int main() { return 0; }\n")
                             temp_src = f.name
                         temp_out = temp_src + ".o"
+                        language_flags, std_flags = _check_compile_flags(ctx, "CXX")
                         result = subprocess.run(
-                            [ctx.cxx_compiler, flag, "-c", "-o", temp_out, temp_src],
+                            [
+                                ctx.cxx_compiler,
+                                *language_flags,
+                                *std_flags,
+                                flag,
+                                "-c",
+                                "-o",
+                                temp_out,
+                                temp_src,
+                            ],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -2160,8 +2192,18 @@ int main(void)
                             f.write(b"int main() { return 0; }\n")
                             temp_src = f.name
                         temp_out = temp_src + ".o"
+                        language_flags, std_flags = _check_compile_flags(ctx, "C")
                         result = subprocess.run(
-                            [ctx.c_compiler, flag, "-c", "-o", temp_out, temp_src],
+                            [
+                                ctx.c_compiler,
+                                *language_flags,
+                                *std_flags,
+                                flag,
+                                "-c",
+                                "-o",
+                                temp_out,
+                                temp_src,
+                            ],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -2223,14 +2265,28 @@ int main() {{
                             src_path = ctx.current_source_dir / src_path
                         obj_name = f"{src_path.stem}.o"
                         obj_path = bindir / obj_name
-                        compiler = (
-                            ctx.cxx_compiler
+                        language = (
+                            "CXX"
                             if src_path.suffix.lower()
                             in (".cpp", ".cxx", ".cc", ".c++", ".mm", ".mpp")
-                            else ctx.c_compiler
+                            else "C"
+                        )
+                        compiler = (
+                            ctx.cxx_compiler if language == "CXX" else ctx.c_compiler
+                        )
+                        language_flags, std_flags = _check_compile_flags(
+                            ctx, language
                         )
                         result = subprocess.run(
-                            [compiler, "-c", str(src_path), "-o", str(obj_path)],
+                            [
+                                compiler,
+                                *language_flags,
+                                *std_flags,
+                                "-c",
+                                str(src_path),
+                                "-o",
+                                str(obj_path),
+                            ],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -2397,8 +2453,19 @@ int main() {{
                             tmp.write(test_code)
                             temp_src = tmp.name
                         temp_out = temp_src.replace(suffix, "")
+                        language_flags, std_flags = _check_compile_flags(
+                            ctx, language
+                        )
                         result = subprocess.run(
-                            [compiler, *extra_flags, "-o", temp_out, temp_src],
+                            [
+                                compiler,
+                                *language_flags,
+                                *extra_flags,
+                                *std_flags,
+                                "-o",
+                                temp_out,
+                                temp_src,
+                            ],
                             capture_output=True,
                             text=True,
                             check=False,
