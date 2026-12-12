@@ -1,6 +1,7 @@
 """Tests for CMAKE_BUILD_TYPE support."""
 
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,6 +19,15 @@ def _ldflags(build_ninja_content: str) -> list[str]:
         if line.startswith("ldflags = "):
             return line.removeprefix("ldflags = ").split()
     return []
+
+
+def _link_command(build_ninja_content: str) -> list[str]:
+    """The command that links a C executable."""
+    # Undo ninja_syntax's wrapping of long lines with "$" continuations
+    unwrapped = re.sub(r" \$\n +", " ", build_ninja_content)
+    match = re.search(r"^rule link\n  command = (.*)$", unwrapped, re.MULTILINE)
+    assert match
+    return match.group(1).split()
 
 
 def test_build_type_debug(tmp_path: Path) -> None:
@@ -40,8 +50,10 @@ def test_build_type_debug(tmp_path: Path) -> None:
     content = build_ninja.read_text()
     assert "-g" in content
     assert "-O0" in content
-    # Needed on Windows so clang tells the linker to write a PDB.
-    assert ("-g" in _ldflags(content)) == (platform.system() == "Windows")
+    # Like in CMake, when linking as well. On Windows, clang only tells the
+    # linker to write a PDB then.
+    assert {"-g", "-O0"} <= set(_link_command(content))
+    assert "-g" not in _ldflags(content)
 
 
 @pytest.mark.skipif(platform.system() != "Windows", reason="Windows only")
@@ -88,7 +100,8 @@ def test_build_type_release(tmp_path: Path) -> None:
     content = build_ninja.read_text()
     assert "-O3" in content
     assert "-DNDEBUG" in content
-    assert "-g" not in _ldflags(content)
+    assert {"-O3", "-DNDEBUG"} <= set(_link_command(content))
+    assert "-g" not in _link_command(content) + _ldflags(content)
 
 
 def test_build_type_relwithdebinfo(tmp_path: Path) -> None:
@@ -111,8 +124,10 @@ def test_build_type_relwithdebinfo(tmp_path: Path) -> None:
     assert "-O2" in content
     assert "-g" in content
     assert "-DNDEBUG" in content
-    # Needed on Windows so clang tells the linker to write a PDB.
-    assert ("-g" in _ldflags(content)) == (platform.system() == "Windows")
+    # Like in CMake, when linking as well. On Windows, clang only tells the
+    # linker to write a PDB then.
+    assert {"-O2", "-g", "-DNDEBUG"} <= set(_link_command(content))
+    assert "-g" not in _ldflags(content)
 
 
 def test_build_type_minsizerel(tmp_path: Path) -> None:
@@ -134,6 +149,7 @@ def test_build_type_minsizerel(tmp_path: Path) -> None:
     content = build_ninja.read_text()
     assert "-Os" in content
     assert "-DNDEBUG" in content
+    assert {"-Os", "-DNDEBUG"} <= set(_link_command(content))
 
 
 def test_build_type_default_debug(tmp_path: Path) -> None:

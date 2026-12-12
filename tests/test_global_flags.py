@@ -74,6 +74,69 @@ def test_cmake_cxx_flags_from_cli(tmp_path: Path) -> None:
     assert "-ffp-contract=off" in cxx_rule
 
 
+@pytest.mark.parametrize(
+    ("build_type", "of_build_type", "of_variable"),
+    [
+        ("Debug", "-g -O0 ", " -DC_DEBUG"),
+        ("Release", "-O3 -DNDEBUG ", " -DC_RELEASE"),
+        ("Custom", "", " -DC_CUSTOM"),
+    ],
+)
+def test_compile_flags_are_passed_when_linking(
+    tmp_path: Path, build_type: str, of_build_type: str, of_variable: str
+) -> None:
+    """Like in CMake, what's linked gets the flags that the language it's
+    linked as is compiled with: the ones of the build type and
+    CMAKE_<LANG>_FLAGS. -fsanitize=address is for the linker as well, for
+    example, which doesn't link the runtime of the sanitizer without it."""
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(link_flags C CXX)\n"
+        'set(CMAKE_C_FLAGS "-fsanitize=address")\n'
+        'set(CMAKE_C_FLAGS_DEBUG "-DC_DEBUG")\n'
+        'set(CMAKE_C_FLAGS_RELEASE "-DC_RELEASE")\n'
+        'set(CMAKE_C_FLAGS_CUSTOM "-DC_CUSTOM")\n'
+        'set(CMAKE_CXX_FLAGS "-fsanitize=undefined")\n'
+        "add_executable(main main.c)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", variables={"CMAKE_BUILD_TYPE": build_type}, strict=True)
+
+    # Unwrap the lines that ninja_syntax continues with a trailing "$"
+    ninja = re.sub(r" \$\n +", " ", (tmp_path / "build.ninja").read_text())
+
+    def command(rule: str) -> str:
+        match = re.search(rf"^rule {rule}\n  command = (.*)$", ninja, re.MULTILINE)
+        assert match, f"no rule {rule}"
+        return match.group(1)
+
+    c = f"$cc -fdiagnostics-color {of_build_type}-fsanitize=address{of_variable}"
+    cxx = f"$cxx -fdiagnostics-color {of_build_type}-fsanitize=undefined"
+    shared = "-dynamiclib" if platform.system() == "Darwin" else "-shared"
+    assert command("link") == f"{c} $in -o $out $ldflags $libs"
+    assert command("link_cxx") == f"{cxx} $in -o $out $ldflags $libs"
+    assert command("solink") == f"{c} {shared} $in -o $out $shared_ldflags $libs"
+    assert command("solink_cxx") == f"{cxx} {shared} $in -o $out $shared_ldflags $libs"
+    # Static libraries aren't linked, they're archived.
+    assert "-fsanitize" not in command("ar")
+
+
+def test_link_rules_without_compile_flags(tmp_path: Path) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(link_flags C)\n"
+        "add_executable(main main.c)\n"
+    )
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+
+    configure(tmp_path, "build", variables={"CMAKE_BUILD_TYPE": "Other"}, strict=True)
+
+    ninja = (tmp_path / "build.ninja").read_text()
+    assert "  command = $cc -fdiagnostics-color $in -o $out $ldflags $libs\n" in ninja
+    assert "  command = $cxx -fdiagnostics-color $in -o $out $ldflags $libs\n" in ninja
+
+
 def test_cmake_linker_flags(tmp_path: Path) -> None:
     """Test that CMAKE_LINKER_FLAGS are included in the ninja file."""
     source_dir = tmp_path / "src"

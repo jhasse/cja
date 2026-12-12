@@ -1435,16 +1435,18 @@ def generate_ninja(
         build_type_flags = "-O2 -g -DNDEBUG"
     elif build_type == "MINSIZEREL":
         build_type_flags = "-Os -DNDEBUG"
-    # On Windows, clang only passes -debug to the linker (writing a PDB) when -g
-    # is on the link line, otherwise the compiled-in debug info is dropped.
+    # The flags of the build type are passed when linking, too. On Windows, -g
+    # makes clang pass -debug to the linker, so that it writes a PDB. That
+    # implies incremental linking with link.exe, whose .ilk outlives
+    # `ninja -t clean` and makes the next link report "not found or not built
+    # by the last incremental link; performing full link".
     build_type_link_flags = ""
-    if platform.system() == "Windows" and build_type in ("DEBUG", "RELWITHDEBINFO"):
-        build_type_link_flags = "-g"
-        # -debug implies incremental linking with link.exe, whose .ilk outlives
-        # `ninja -t clean` and makes the next link report "not found or not
-        # built by the last incremental link; performing full link".
-        if ctx.variables.get("MSVC_VERSION"):
-            build_type_link_flags += " -Wl,/INCREMENTAL:NO"
+    if (
+        platform.system() == "Windows"
+        and build_type in ("DEBUG", "RELWITHDEBINFO")
+        and ctx.variables.get("MSVC_VERSION")
+    ):
+        build_type_link_flags = "-Wl,/INCREMENTAL:NO"
 
     # Interprocedural optimization flags (LTO), including config-specific override.
     ipo_enabled = False
@@ -1720,17 +1722,26 @@ def generate_ninja(
         )
         n.newline()
 
-        # Link rules
+        # Link rules. Like in CMake, the compiler gets the flags that the
+        # language it links as is compiled with: the ones of the build type
+        # and CMAKE_<LANG>_FLAGS, as e.g. -fsanitize=address, -stdlib=libc++
+        # or -m32 are for the linker as well.
+        c_link = " ".join(
+            filter(None, ("$cc -fdiagnostics-color", build_type_flags, c_flags))
+        )
+        cxx_link = " ".join(
+            filter(None, ("$cxx -fdiagnostics-color", build_type_flags, cxx_flags))
+        )
         n.rule(
             "link",
-            command="$cc -fdiagnostics-color $in -o $out $ldflags $libs",
+            command=f"{c_link} $in -o $out $ldflags $libs",
             description="\x1b[32;1mLinking C executable $out\x1b[0m",
         )
         n.newline()
 
         n.rule(
             "link_cxx",
-            command="$cxx -fdiagnostics-color $in -o $out $ldflags $libs",
+            command=f"{cxx_link} $in -o $out $ldflags $libs",
             description="\x1b[32;1mLinking C++ executable $out\x1b[0m",
         )
         n.newline()
@@ -1738,14 +1749,14 @@ def generate_ninja(
         shared_link_flag = "-dynamiclib" if platform.system() == "Darwin" else "-shared"
         n.rule(
             "solink",
-            command=f"$cc -fdiagnostics-color {shared_link_flag} $in -o $out $shared_ldflags $libs",
+            command=f"{c_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
             description="\x1b[32;1mLinking C shared library $out\x1b[0m",
         )
         n.newline()
 
         n.rule(
             "solink_cxx",
-            command=f"$cxx -fdiagnostics-color {shared_link_flag} $in -o $out $shared_ldflags $libs",
+            command=f"{cxx_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
             description="\x1b[32;1mLinking C++ shared library $out\x1b[0m",
         )
         n.newline()
