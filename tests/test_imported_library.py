@@ -10,6 +10,9 @@ from cja.generator import BuildContext, configure, generate_ninja, process_comma
 from cja.parser import Command
 from cja.targets import ImportedTarget
 
+EXE_EXT = ".exe" if platform.system() == "Windows" else ""
+LIB_EXT = ".lib" if platform.system() == "Windows" else ".a"
+
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -31,12 +34,21 @@ def _configure(
     quiet: bool = True,
 ) -> str:
     """Configure the project and return the build.ninja content with unwrapped
-    lines. Warnings are only printed without ``quiet``."""
+    lines, and without the flags that the toolchain adds on Windows: the MSVC
+    runtime library and the subsystem. Warnings are only printed without
+    ``quiet``."""
     (project / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.20)\nproject(demo C)\n" + cmake
     )
     configure(project, "build", variables=variables, strict=strict, quiet=quiet)
-    return re.sub(r" *\$\n *", " ", (project / "build.ninja").read_text())
+    ninja = re.sub(r" *\$\n *", " ", (project / "build.ninja").read_text())
+    ninja = re.sub(
+        r" (?:-fms-runtime-lib=\w+|-Wl,/SUBSYSTEM:\w+|-nostartfiles)(?= |$)",
+        "",
+        ninja,
+        flags=re.MULTILINE,
+    )
+    return re.sub(r"^  (?:cflags|libs) =\n", "", ninja, flags=re.MULTILINE)
 
 
 def _edge(ninja: str, output: str) -> str:
@@ -61,6 +73,8 @@ FOO = (
     " IMPORTED_LOCATION ${CMAKE_SOURCE_DIR}/lib/libfoo.a)\n"
 )
 APP = "add_executable(app main.c)\ntarget_link_libraries(app PRIVATE foo)\n"
+# The file of its executable, as it is in build.ninja
+APP_FILE = f"$builddir/app{EXE_EXT}"
 
 
 def test_imported_library_properties(
@@ -104,8 +118,8 @@ def test_imported_library_is_linked_by_its_file(project: Path) -> None:
     ninja = _configure(project, "add_subdirectory(sub)\n" + APP)
 
     library = project / "lib/libfoo.a"
-    assert _edge(ninja, "$builddir/app") == (
-        f"build $builddir/app: link $builddir/app_main.o | {_node(library)}\n"
+    assert _edge(ninja, APP_FILE) == (
+        f"build {APP_FILE}: link $builddir/app_main.o | {_node(library)}\n"
         f"  libs = {library.as_posix()}"
     )
     assert " ar " not in ninja
@@ -150,8 +164,8 @@ def test_imported_library_usage_requirements(
     # for compiling, but links it.
     assert "cflags" not in _edge(ninja, "$builddir/app_main.o")
     foo, bar = (project / "lib/libfoo.a", project / "lib/libbar.a")
-    assert _edge(ninja, "$builddir/app") == (
-        "build $builddir/app: link $builddir/app_main.o $builddir/libmylib.a"
+    assert _edge(ninja, APP_FILE) == (
+        f"build {APP_FILE}: link $builddir/app_main.o $builddir/libmylib{LIB_EXT}"
         f" | {_node(foo)} {_node(bar)}\n"
         f"  libs = -Wl,-x {foo.as_posix()} {bar.as_posix()}"
     )
@@ -256,8 +270,8 @@ def test_imported_library_built_by_custom_command(project: Path) -> None:
         "build $builddir/CMakeFiles/app.order: phony || $builddir/CMakeFiles/gen.order\n"
         in ninja
     )
-    assert _edge(ninja, "$builddir/app") == (
-        "build $builddir/app: link $builddir/app_main.o | $builddir/ext/libgen.a"
+    assert _edge(ninja, APP_FILE) == (
+        f"build {APP_FILE}: link $builddir/app_main.o | $builddir/ext/libgen.a"
         " || $builddir/CMakeFiles/app.order\n"
         f"  libs = {(project / 'build/ext/libgen.a').as_posix()}"
     )
@@ -277,8 +291,8 @@ def test_imported_library_file_that_is_missing(project: Path) -> None:
         + APP,
     )
 
-    assert _edge(ninja, "$builddir/app") == (
-        "build $builddir/app: link $builddir/app_main.o\n"
+    assert _edge(ninja, APP_FILE) == (
+        f"build {APP_FILE}: link $builddir/app_main.o\n"
         "  libs = /usr/lib/libmissing.so"
     )
 
@@ -335,7 +349,7 @@ def test_imported_library_link_language(project: Path) -> None:
         variables={"CMAKE_BUILD_TYPE": "Release"},
     )
 
-    assert _edge(ninja, "$builddir/app").startswith("build $builddir/app: link_cxx ")
+    assert _edge(ninja, APP_FILE).startswith(f"build {APP_FILE}: link_cxx ")
 
 
 def test_imported_object_library(project: Path) -> None:
@@ -352,8 +366,8 @@ def test_imported_object_library(project: Path) -> None:
 
     obj = _node(project / "lib/a.o")
     for name in ("linked", "sources"):
-        assert _edge(ninja, f"$builddir/{name}") == (
-            f"build $builddir/{name}: link $builddir/{name}_main.o {obj}"
+        assert _edge(ninja, f"$builddir/{name}{EXE_EXT}") == (
+            f"build $builddir/{name}{EXE_EXT}: link $builddir/{name}_main.o {obj}"
         )
 
 
@@ -376,7 +390,7 @@ def test_imported_library_without_location(
         f"CMakeLists.txt:8: warning: generator expression $<TARGET_FILE:foo>: {message}",
         f"CMakeLists.txt:3: warning: {message}",
     ]
-    assert _edge(ninja, "$builddir/app") == "build $builddir/app: link $builddir/app_main.o"
+    assert _edge(ninja, APP_FILE) == f"build {APP_FILE}: link $builddir/app_main.o"
 
     with pytest.raises(SystemExit):
         _configure(project, cmake)
