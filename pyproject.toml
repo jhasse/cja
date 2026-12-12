@@ -40,5 +40,6 @@ testpaths = ["tests"]
 norecursedirs = ["build", "build-*", "_deps", ".venv", ".git"]
 markers = [
     "compiler_standard_default: detect the default standards of the compiler",
+    "macos_sdk: search the macOS SDK of the machine",
     "network: needs internet access, only run with --network",
 ]

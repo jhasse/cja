@@ -297,6 +297,37 @@ def test_implicit_include_directories_are_not_system(tmp_path: Path) -> None:
     assert include_flags(content, "app_main.o") == ["-isystem sys"]
 
 
+def test_implicit_include_directories_are_left_out(tmp_path: Path) -> None:
+    """Like CMake, cja doesn't pass the directories that the compilers search
+    anyway: -I would move them before the others, e.g. the headers of the
+    macOS SDK before those of the C++ standard library."""
+    implicit = tmp_path / "implicit"
+    implicit.mkdir()
+    (tmp_path / "CMakeLists.txt").write_text(
+        f"include_directories(directory {implicit.as_posix()})\n"
+        "add_library(dep INTERFACE)\n"
+        "target_include_directories(dep INTERFACE"
+        f" ${{CMAKE_SOURCE_DIR}}/dep {implicit.as_posix()}/)\n"
+        "add_library(lib STATIC main.cpp)\n"
+        "target_include_directories(lib PUBLIC"
+        " ${CMAKE_SOURCE_DIR}/lib implicit/../implicit)\n"
+        "add_executable(app main.cpp)\n"
+        "target_link_libraries(app PRIVATE dep lib)\n"
+    )
+    (tmp_path / "main.cpp").write_text("int main() { return 0; }\n")
+
+    configure(
+        tmp_path,
+        "build",
+        variables={"CMAKE_C_IMPLICIT_INCLUDE_DIRECTORIES": implicit.as_posix()},
+        strict=True,
+    )
+
+    content = (tmp_path / "build.ninja").read_text()
+    assert include_flags(content, "lib_main.o") == ["-Idirectory", "-Ilib"]
+    assert include_flags(content, "app_main.o") == ["-Idirectory", "-Idep", "-Ilib"]
+
+
 def test_imported_include_directories_are_system(tmp_path: Path) -> None:
     """Like in CMake, consumers get the include dirs of imported targets as -isystem."""
     implicit = tmp_path / "implicit"
@@ -332,11 +363,7 @@ def test_imported_include_directories_are_system(tmp_path: Path) -> None:
         "-isystem iface",
         "-isystem unknown",
     ]
-    assert include_flags(content, "no_system_main.o") == [
-        "-Iiface",
-        "-Iimplicit",
-        "-Iunknown",
-    ]
+    assert include_flags(content, "no_system_main.o") == ["-Iiface", "-Iunknown"]
 
 
 def test_parse_include_search_list() -> None:

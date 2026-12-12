@@ -52,3 +52,16 @@ def _unknown_standard_default(
     """
     if request.node.get_closest_marker("compiler_standard_default") is None:
         monkeypatch.setattr(generator, "_infer_standard_default", lambda *_: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_macos_sdk(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make what is found independent of the Mac running the tests.
+
+    The find commands search the macOS SDK, so tests act as if there was
+    none, unless they're marked with macos_sdk.
+    """
+    if request.node.get_closest_marker("macos_sdk") is None:
+        monkeypatch.setattr(generator, "default_osx_sysroot", lambda: "")

@@ -12,6 +12,7 @@ from pathlib import Path
 from termcolor import colored
 
 from .build_context import BuildContext
+from .find_commands import system_prefixes
 from .parser import Command
 from .targets import ImportedTarget
 from .utils import (
@@ -518,12 +519,7 @@ def _config_search_prefixes(ctx: BuildContext, package_name: str) -> list[Path]:
     if root:
         prefixes.extend(split_unquoted_list_args(root))
     prefixes.extend(_prefix_path_entries(ctx))
-    if platform.system() == "Windows":
-        prefixes.extend(["C:/Program Files", "C:/Program Files (x86)"])
-    else:
-        if platform.system() == "Darwin" and Path("/opt/homebrew").is_dir():
-            prefixes.append("/opt/homebrew")
-        prefixes.extend(["/usr/local", "/usr"])
+    prefixes.extend(system_prefixes(ctx))
     return [Path(p) for p in dict.fromkeys(prefixes) if p]
 
 

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import cast
@@ -25,7 +25,7 @@ from .build_context import (
 )
 from .commands import evaluate_glob, glob_watch_dirs
 from .configurator import process_commands
-from .find_commands import find_library_affixes
+from .find_commands import default_osx_sysroot, find_library_affixes, osx_sysroot
 from .ninja_syntax import Writer, escape
 from .parser import Command
 from .syntax import Test
@@ -1012,11 +1012,36 @@ def _include_directory_flags(
         language_dependent.include_directories.append(include_directory)
         index = len(language_dependent.include_directories) - 1
         return [f"{_LANGUAGE_INCLUDE_MARKER}{index}"]
-    return [_include_flag(d, ctx.source_dir) for d in directories]
+    # Like CMake, leave out the ones the compilers search anyway: -I would move
+    # them before the others, e.g. the headers of the macOS SDK before those of
+    # the C++ standard library.
+    implicit = _implicit_include_dirs(ctx)
+    return [
+        _include_flag(d, ctx.source_dir)
+        for d in directories
+        if _implicit_include_key(os.path.join(ctx.source_dir, d)) not in implicit
+    ]
 
 
-def framework_link_flags(lib_path: str) -> list[str] | None:
-    """Return macOS framework link flags if lib_path refers to a framework."""
+def _implicit_framework_dirs(ctx: BuildContext) -> list[str]:
+    """The framework directories that the linker searches anyway, like CMake's
+    CMAKE_PLATFORM_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES."""
+    sdk = osx_sysroot(ctx)
+    dirs = [f"{sdk}/Library/Frameworks", f"{sdk}/System/Library/Frameworks"]
+    if sdk:
+        # Stands for the one of the SDK
+        dirs.append("/System/Library/Frameworks")
+    return dirs
+
+
+def framework_link_flags(
+    lib_path: str, implicit_dirs: Sequence[str] = ()
+) -> list[str] | None:
+    """Return macOS framework link flags if lib_path refers to a framework.
+
+    Like in CMake, a framework in one of the ``implicit_dirs``, which the
+    linker searches anyway, is linked without ``-F`` for its directory.
+    """
     if platform.system() != "Darwin":
         return None
     if ".framework" not in lib_path:
@@ -1026,7 +1051,7 @@ def framework_link_flags(lib_path: str) -> list[str] | None:
     framework_name = Path(framework_path).stem
     framework_dir = str(Path(framework_path).parent)
     flags = []
-    if framework_dir:
+    if framework_dir and framework_dir not in implicit_dirs:
         flags.append(f"-F{framework_dir}")
     flags.extend(["-framework", framework_name])
     return flags
@@ -1191,16 +1216,38 @@ def _add_imported_cflags(
         flags.append(cflags)
 
 
+@functools.cache
 def _implicit_include_key(path: str) -> str:
     """Make include directories comparable with the implicit ones of compilers."""
     return os.path.normcase(os.path.realpath(path))
+
+
+@functools.cache
+def _implicit_include_keys(*directory_lists: str) -> frozenset[str]:
+    return frozenset(
+        _implicit_include_key(d)
+        for directories in directory_lists
+        for d in directories.split(";")
+        if d
+    )
+
+
+def _implicit_include_dirs(ctx: BuildContext) -> frozenset[str]:
+    """The include directories that the compilers search anyway, which
+    CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES list, as _implicit_include_key."""
+    return _implicit_include_keys(
+        *(
+            ctx.variables.get(f"CMAKE_{lang}_IMPLICIT_INCLUDE_DIRECTORIES", "")
+            for lang in ("C", "CXX")
+        )
+    )
 
 
 def _move_system_includes_last(
     flags: list[str],
     system_dirs: set[str],
     source_dir: Path,
-    implicit_dirs: set[str],
+    implicit_dirs: frozenset[str],
 ) -> None:
     """Turn the ``-I`` flags of system include directories into ``-isystem``.
 
@@ -1362,12 +1409,8 @@ def generate_ninja(
     cxx = ctx.cxx_compiler
     windows_clangxx = _is_windows_clangxx(cxx)
     # Never passed as system include directories, see _move_system_includes_last()
-    implicit_include_dirs = {
-        _implicit_include_key(d)
-        for lang in ("C", "CXX")
-        for d in ctx.variables.get(f"CMAKE_{lang}_IMPLICIT_INCLUDE_DIRECTORIES", "").split(";")
-        if d
-    }
+    implicit_include_dirs = _implicit_include_dirs(ctx)
+    implicit_framework_dirs = _implicit_framework_dirs(ctx)
 
     # Detect extensions
     exe_ext = ".exe" if platform.system() == "Windows" else ""
@@ -2656,7 +2699,7 @@ def generate_ninja(
                 if strict:
                     raise SystemExit(1)
                 return
-            framework_flags = framework_link_flags(linked)
+            framework_flags = framework_link_flags(linked, implicit_framework_dirs)
             if framework_flags:
                 link_flags.extend(framework_flags)
                 return
@@ -2747,7 +2790,9 @@ def generate_ninja(
                         )
                         or ".so." in lib_name
                     ):
-                        framework_flags = framework_link_flags(lib_name)
+                        framework_flags = framework_link_flags(
+                            lib_name, implicit_framework_dirs
+                        )
                         if framework_flags:
                             link_flags.extend(framework_flags)
                         elif lib_name.startswith(("-", "$")):
@@ -4574,6 +4619,10 @@ def configure(
     ctx.variables["CMAKE_SYSTEM"] = "-".join(
         ctx.variables[name] for name in ("CMAKE_SYSTEM_NAME", "CMAKE_SYSTEM_VERSION")
     )
+
+    if host_system == "Darwin":
+        # Where find_library() etc. look for what's part of macOS
+        ctx.variables.setdefault("_CMAKE_OSX_SYSROOT_PATH", default_osx_sysroot())
 
     # cja only builds for 64-bit targets.
     ctx.variables["CMAKE_SIZEOF_VOID_P"] = "8"

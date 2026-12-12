@@ -4,8 +4,10 @@ Covers ``find_program``, ``find_path``, ``find_file`` and ``find_library``.
 The richer ``find_package`` command lives in :mod:`cja.find_package`.
 """
 
+import functools
 import os
 import platform
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +20,81 @@ from .utils import (
     split_unquoted_list_args,
     to_posix_path,
 )
+
+
+@functools.cache
+def default_osx_sysroot() -> str:
+    """The path of the macOS SDK that the compilers build against by default.
+
+    Like CMake's _CMAKE_OSX_SYSROOT_PATH without CMAKE_OSX_SYSROOT, it's what
+    ``xcrun --show-sdk-path`` prints, which also respects SDKROOT.
+    """
+    if platform.system() != "Darwin":
+        return ""
+    try:
+        result = subprocess.run(
+            ["xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True
+        )
+    except (subprocess.CalledProcessError, OSError):
+        return ""
+    sdk = result.stdout.strip()
+    return sdk if os.path.isdir(sdk) else ""
+
+
+def osx_sysroot(ctx: BuildContext) -> str:
+    """The path of the macOS SDK that is searched, or "" without one."""
+    sdk = ctx.variables.get("_CMAKE_OSX_SYSROOT_PATH", "")
+    return "" if sdk == UNDEFINED_VAR_SENTINEL else sdk.rstrip("/")
+
+
+def system_prefixes(ctx: BuildContext) -> list[str]:
+    """The prefixes that are searched by default, most preferred first.
+
+    Like in CMake's CMAKE_SYSTEM_PREFIX_PATH, the macOS SDK comes first: the
+    libraries and headers of macOS are only there and no longer in /usr.
+    """
+    if platform.system() == "Windows":
+        return ["C:/Program Files", "C:/Program Files (x86)"]
+    prefixes = ["/usr/local", "/usr"]
+    if platform.system() == "Darwin" and Path("/opt/homebrew").is_dir():
+        prefixes.insert(0, "/opt/homebrew")
+    sdk = osx_sysroot(ctx)
+    if sdk:
+        prefixes[:0] = [
+            prefix
+            for prefix in (f"{sdk}/usr/local", f"{sdk}/usr")
+            if os.path.isdir(f"{prefix}/include")
+        ]
+    return prefixes
+
+
+def system_framework_dirs(ctx: BuildContext) -> list[str]:
+    """The directories that are searched for frameworks by default, like
+    CMake's CMAKE_SYSTEM_FRAMEWORK_PATH (without the ones of Xcode itself)."""
+    dirs = [os.path.expanduser("~/Library/Frameworks")]
+    sdk = osx_sysroot(ctx)
+    if sdk:
+        dirs += [
+            f"{sdk}/Library/Frameworks",
+            f"{sdk}/Network/Library/Frameworks",
+            f"{sdk}/System/Library/Frameworks",
+        ]
+        # The frameworks of the platform the SDK is for, e.g. XCTest
+        for candidate in (
+            f"{sdk}/../../Library/Frameworks",
+            f"{sdk}/Developer/Library/Frameworks",
+            f"{sdk}/../../../../../Library/Frameworks",
+        ):
+            candidate = to_posix_path(os.path.normpath(candidate))
+            if os.path.isdir(candidate):
+                dirs.append(candidate)
+                break
+    return [
+        *dirs,
+        "/Library/Frameworks",
+        "/Network/Library/Frameworks",
+        "/System/Library/Frameworks",
+    ]
 
 
 def _search_dirs_with_defaults(
@@ -78,18 +155,14 @@ def _search_dirs_with_defaults(
             add_dir(prefix)
 
     if platform.system() == "Windows":
-        windows_roots = ["C:/Program Files", "C:/Program Files (x86)"]
-        for root in windows_roots:
+        for root in system_prefixes(ctx):
             if kind == "path":
                 add_dir(str(Path(root) / "include"))
             else:
                 add_dir(str(Path(root) / "lib"))
             add_dir(root)
     else:
-        unix_defaults = ["/usr/local", "/usr"]
-        if platform.system() == "Darwin" and Path("/opt/homebrew").is_dir():
-            unix_defaults.insert(0, "/opt/homebrew")
-        for root in unix_defaults:
+        for root in system_prefixes(ctx):
             if kind == "path":
                 add_dir(str(Path(root) / "include"))
             else:
@@ -293,12 +366,8 @@ def _program_search_dirs(ctx: BuildContext, parsed: _FindArgs) -> list[str]:
     if use_defaults and "NO_SYSTEM_ENVIRONMENT_PATH" not in parsed.flags:
         dirs.extend(environment("PATH"))
     if use_defaults and "NO_CMAKE_SYSTEM_PATH" not in parsed.flags:
-        if platform.system() == "Windows":
-            add_prefixes(["C:/Program Files", "C:/Program Files (x86)"])
-        else:
-            if platform.system() == "Darwin" and Path("/opt/homebrew").is_dir():
-                add_prefixes(["/opt/homebrew"])
-            add_prefixes(["/usr/local", "/usr"])
+        add_prefixes(system_prefixes(ctx))
+        if platform.system() != "Windows":
             dirs.extend(["/bin", "/sbin"])
         dirs.extend(variable("CMAKE_SYSTEM_PROGRAM_PATH"))
     dirs.extend(parsed.paths)
@@ -549,11 +618,7 @@ def handle_find_library(
     search_dirs = _search_dirs_with_defaults(ctx, "lib", parsed.hints, parsed.paths, parsed.no_default_path)
 
     if platform.system() == "Darwin" and not parsed.no_default_path:
-        default_framework_dirs = [
-            "/System/Library/Frameworks",
-            "/Library/Frameworks",
-        ]
-        for d in default_framework_dirs:
+        for d in system_framework_dirs(ctx):
             if d not in search_dirs:
                 search_dirs.append(d)
 
