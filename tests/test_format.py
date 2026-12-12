@@ -212,6 +212,21 @@ my_add_test(
     )
 
 
+def test_pkg_get_variable_keywords() -> None:
+    """Only DEFINE_VARIABLES is a keyword, other uppercase arguments aren't."""
+    source = (
+        "pkg_get_variable(CURL_SUPPORTED_PROTOCOLS_STRING LIBCURL_MODULE SUPPORTED_PROTOCOLS "
+        "DEFINE_VARIABLES prefix=/usr)\n"
+    )
+    assert (
+        fmt(source)
+        == """\
+pkg_get_variable(CURL_SUPPORTED_PROTOCOLS_STRING LIBCURL_MODULE
+                 SUPPORTED_PROTOCOLS DEFINE_VARIABLES prefix=/usr)
+"""
+    )
+
+
 def test_visibility_flags() -> None:
     """Like cmake-format, PRIVATE and co. don't take the arguments after them."""
     source = (

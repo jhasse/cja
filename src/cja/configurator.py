@@ -107,6 +107,7 @@ from .find_package import (
     find_package_config_file,
     handle_builtin_find_package,
     handle_find_package_handle_standard_args,
+    handle_pkg_get_variable,
     record_find_package_result,
     restore_find_request,
     save_find_request,
@@ -3917,6 +3918,9 @@ int main() {{
                                     cmd.line,
                                 )
                                 raise SystemExit(1)
+
+            case "pkg_get_variable":
+                handle_pkg_get_variable(ctx, cmd, args)
 
             case "message":
                 handle_message(ctx, cmd, args)

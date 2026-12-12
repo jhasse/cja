@@ -403,6 +403,68 @@ def _pkg_config_info(pkg_name: str) -> tuple[bool, str, str, str]:
     return True, cflags, libs, version
 
 
+def _pkg_config_command(ctx: BuildContext) -> list[str]:
+    """How FindPkgConfig runs pkg-config: PKG_CONFIG_EXECUTABLE, which
+    find_package(PkgConfig) sets, with the arguments of PKG_CONFIG_ARGN."""
+
+    def variable(name: str) -> str:
+        value = ctx.variables.get(name, "")
+        return "" if value == UNDEFINED_VAR_SENTINEL else value
+
+    executable = variable("PKG_CONFIG_EXECUTABLE")
+    if not executable or executable.endswith("NOTFOUND"):
+        executable = "pkg-config"
+    arguments = variable("PKG_CONFIG_ARGN")
+    return [executable, *(split_unquoted_list_args(arguments) if arguments else [])]
+
+
+def handle_pkg_get_variable(ctx: BuildContext, cmd: Command, args: list[str]) -> None:
+    """Handle pkg_get_variable(<resultVar> <moduleName> <varName>
+    [DEFINE_VARIABLES <key>=<value>...]).
+
+    Like in FindPkgConfig, the result is what ``pkg-config --variable`` prints
+    as a list of its words, and empty if there's no such module or variable.
+    """
+    if len(args) < 3:
+        ctx.print_error(
+            "pkg_get_variable() needs a result variable, a module and a variable",
+            cmd.line,
+        )
+        raise SystemExit(1)
+    result_var, module, variable = args[:3]
+    # Like in CMake, other arguments after the variable are ignored.
+    options = args[3:]
+    definitions: list[str] = []
+    if "DEFINE_VARIABLES" in options:
+        definitions = [
+            option
+            for option in options[options.index("DEFINE_VARIABLES") + 1 :]
+            if option != "DEFINE_VARIABLES"
+        ]
+    for definition in definitions:
+        if not re.fullmatch(r".+=.*", definition, re.DOTALL):
+            ctx.print_error(
+                "pkg_get_variable(): DEFINE_VARIABLES should contain arguments"
+                " in the form of key=value",
+                cmd.line,
+            )
+            raise SystemExit(1)
+
+    command = [
+        *_pkg_config_command(ctx),
+        f"--variable={variable}",
+        *(f"--define-variable={definition}" for definition in definitions),
+        module,
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        output = result.stdout if result.returncode == 0 else ""
+    except OSError:
+        output = ""
+    words = re.split(r"[ \r\n;]", output.rstrip())
+    ctx.variables[result_var] = ";".join(word for word in words if word)
+
+
 def _requested_version(args: list[str]) -> tuple[str, bool]:
     """Return the version requested by find_package(<name> [version] [EXACT] ...)."""
     if len(args) > 1 and re.fullmatch(r"\d+(\.\d+)*", args[1]):

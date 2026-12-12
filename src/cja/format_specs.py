@@ -650,6 +650,7 @@ SPECS: dict[str, CmdSpec] = {
             "GLOBAL",
         ),
     ),
+    "pkg_get_variable": spec("*", kwargs={"DEFINE_VARIABLES": "*"}),
     "pkg_search_module": spec(
         "*",
         flags=(

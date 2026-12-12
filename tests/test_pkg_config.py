@@ -381,3 +381,169 @@ def test_pkg_check_modules_imported_target_properties(
     assert ctx.variables["INC"] == "/opt/cjafoo/include"
     assert ctx.variables["MISSING"] == "MISSING-NOTFOUND"
     assert "-I/opt/cjafoo/include" in (source / "build.ninja").read_text()
+
+
+def test_pkg_get_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Like in FindPkgConfig, the result is the value as a list of its words,
+    and empty if there's no such variable or module. FindCURL reads the
+    protocols that libcurl supports like that."""
+    _fake_pc_files(tmp_path, monkeypatch)
+    (tmp_path / "cjacurl.pc").write_text(
+        "supported_protocols=DICT FILE  HTTP\n"
+        "Name: cjacurl\nDescription: cjacurl\nVersion: 8.7.1\n"
+    )
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    ctx.variables["NO_VARIABLE"] = "before"
+    ctx.variables["NO_MODULE"] = "before"
+    commands = [
+        Command(name="pkg_get_variable", args=["PREFIX", "cjafoo", "prefix"], line=1),
+        Command(
+            name="pkg_get_variable",
+            args=["PROTOCOLS", "cjacurl", "supported_protocols"],
+            line=2,
+        ),
+        Command(name="pkg_get_variable", args=["NO_VARIABLE", "cjafoo", "missing"], line=3),
+        Command(name="pkg_get_variable", args=["NO_MODULE", "cjamissing", "prefix"], line=4),
+        # Like in CMake, what else follows the variable is ignored.
+        Command(
+            name="pkg_get_variable", args=["IGNORED", "cjabar", "prefix", "other"], line=5
+        ),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["PREFIX"] == "/opt/cjafoo"
+    assert ctx.variables["PROTOCOLS"] == "DICT;FILE;HTTP"
+    assert ctx.variables["NO_VARIABLE"] == ""
+    assert ctx.variables["NO_MODULE"] == ""
+    assert ctx.variables["IGNORED"] == "/opt/cjabar"
+
+
+def test_pkg_get_variable_define_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEFINE_VARIABLES redefine variables of the module that the value is
+    made of, like pkg-config --define-variable."""
+    _fake_pc_files(tmp_path, monkeypatch)
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(
+            name="pkg_get_variable",
+            args=["ONE", "cjafoo", "includedir", "DEFINE_VARIABLES", "prefix=/other"],
+            line=1,
+        ),
+        Command(
+            name="pkg_get_variable",
+            args=[
+                "TWO",
+                "cjafoo",
+                "includedir",
+                "DEFINE_VARIABLES",
+                "prefix=/other",
+                "includedir=/inc",
+            ],
+            line=2,
+        ),
+        Command(
+            name="pkg_get_variable",
+            args=["EMPTY", "cjafoo", "includedir", "DEFINE_VARIABLES", "prefix="],
+            line=3,
+        ),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert ctx.variables["ONE"] == "/other/include"
+    assert ctx.variables["TWO"] == "/inc"
+    assert ctx.variables["EMPTY"] == "/include"
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ["RESULT", "cjafoo"],
+            "pkg_get_variable() needs a result variable, a module and a variable",
+        ),
+        (
+            ["RESULT", "cjafoo", "prefix", "DEFINE_VARIABLES", "prefix"],
+            "DEFINE_VARIABLES should contain arguments in the form of key=value",
+        ),
+        (
+            ["RESULT", "cjafoo", "prefix", "DEFINE_VARIABLES", "=value"],
+            "DEFINE_VARIABLES should contain arguments in the form of key=value",
+        ),
+    ],
+)
+def test_pkg_get_variable_wrong_arguments(
+    args: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Like in CMake, they are errors, also without --strict."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+
+    with pytest.raises(SystemExit):
+        process_commands([Command(name="pkg_get_variable", args=args, line=7)], ctx)
+
+    assert message in capsys.readouterr().err
+    assert "RESULT" not in ctx.variables
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a shell script")
+def test_pkg_get_variable_runs_pkg_config_executable(tmp_path: Path) -> None:
+    """Like FindPkgConfig, cja runs PKG_CONFIG_EXECUTABLE with the arguments
+    of PKG_CONFIG_ARGN. Without a pkg-config to run, the result is empty."""
+    pkg_config = tmp_path / "my-pkg-config"
+    pkg_config.write_text('#!/bin/sh\necho "$@"\n')
+    pkg_config.chmod(0o755)
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    ctx.variables["PKG_CONFIG_EXECUTABLE"] = str(pkg_config)
+    ctx.variables["PKG_CONFIG_ARGN"] = "--static;--debug"
+    command = Command(
+        name="pkg_get_variable",
+        args=["RESULT", "cjafoo", "libdir", "DEFINE_VARIABLES", "prefix=/a", "x=y"],
+        line=1,
+    )
+
+    process_commands([command], ctx, strict=True)
+
+    assert ctx.variables["RESULT"] == (
+        "--static;--debug;--variable=libdir;"
+        "--define-variable=prefix=/a;--define-variable=x=y;cjafoo"
+    )
+
+    ctx.variables["PKG_CONFIG_EXECUTABLE"] = str(tmp_path / "missing")
+    process_commands([command], ctx, strict=True)
+
+    assert ctx.variables["RESULT"] == ""
+
+
+def test_pkg_get_variable_in_a_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The result is a variable of the scope that calls pkg_get_variable(),
+    which a module like FindCURL does after find_package(PkgConfig)."""
+    from cja.generator import configure
+
+    pc_dir = tmp_path / "pc"
+    pc_dir.mkdir()
+    _fake_pc_files(pc_dir, monkeypatch)
+    source = tmp_path / "proj"
+    source.mkdir()
+    (source / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.28)\n"
+        "project(p NONE)\n"
+        "find_package(PkgConfig REQUIRED)\n"
+        "pkg_check_modules(PC_FOO REQUIRED cjafoo)\n"
+        "pkg_get_variable(FOO_LIBDIR cjafoo libdir)\n"
+        "function(in_function)\n"
+        "  pkg_get_variable(FOO_PREFIX cjafoo prefix)\n"
+        '  set(INSIDE "${FOO_PREFIX}" PARENT_SCOPE)\n'
+        "endfunction()\n"
+        "in_function()\n"
+    )
+    monkeypatch.chdir(source)
+
+    ctx = configure(source, "build", strict=True, quiet=True)
+
+    assert ctx.variables["FOO_LIBDIR"] == "/opt/cjafoo/lib"
+    assert ctx.variables["INSIDE"] == "/opt/cjafoo"
+    assert "FOO_PREFIX" not in ctx.variables
+    assert "FOO_LIBDIR" not in ctx.cache_values
