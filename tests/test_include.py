@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from cja.build_context import BUILTIN_MODULES_DIR
 from cja.generator import BuildContext, configure, process_commands
 from cja.parser import Command
 
@@ -56,6 +57,46 @@ def test_include_check_module(module: str, capsys: pytest.CaptureFixture[str]) -
     process_commands([Command(name="include", args=[module], line=1)], ctx)
 
     assert "unknown module" not in capsys.readouterr().err
+
+
+def test_include_builtin_module_by_its_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The modules of CMake include each other by their path, e.g.
+    ${CMAKE_CURRENT_LIST_DIR}/CheckSymbolExists.cmake. The ones that are built
+    into cja have no file among its modules and are known anyway."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    modules = BUILTIN_MODULES_DIR.as_posix()
+    assert not (BUILTIN_MODULES_DIR / "CheckSymbolExists.cmake").exists()
+    commands = [
+        Command(name="include", args=[f"{modules}/CheckSymbolExists.cmake"], line=1),
+        Command(name="include", args=[f"{modules}/CTest.cmake"], line=2),
+    ]
+    process_commands(commands, ctx, strict=True)
+
+    assert capsys.readouterr().err == ""
+    assert ctx.variables["BUILD_TESTING"] == "ON"
+
+
+@pytest.mark.parametrize("in_modules", [True, False])
+def test_include_missing_file_named_like_a_module(
+    in_modules: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only a module that's built into cja stands for a file that's missing,
+    and only among the modules of cja."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    path = (
+        f"{BUILTIN_MODULES_DIR.as_posix()}/NoSuchModule.cmake"
+        if in_modules
+        else f"{tmp_path.as_posix()}/CheckSymbolExists.cmake"
+    )
+
+    with pytest.raises(SystemExit):
+        process_commands(
+            [Command(name="include", args=[path], line=1)], ctx, strict=True
+        )
+
+    assert f"include() could not find file: {path}" in capsys.readouterr().err
 
 
 def test_include_missing_file_warns(

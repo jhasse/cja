@@ -455,6 +455,64 @@ def handle_find_program(
             )
 
 
+def _framework_search(ctx: BuildContext) -> str:
+    """When frameworks are searched: CMAKE_FIND_FRAMEWORK, which is FIRST by
+    default on macOS, and NEVER on the other platforms."""
+    if platform.system() != "Darwin":
+        return "NEVER"
+    mode = ctx.variables.get("CMAKE_FIND_FRAMEWORK", "")
+    return mode if mode in ("LAST", "ONLY", "NEVER") else "FIRST"
+
+
+def _find_header(ctx: BuildContext, parsed: _FindArgs) -> tuple[Path, Path] | None:
+    """Look for one of the headers of find_path() or find_file().
+
+    Returns the directory it's included from and its file. Like in CMake,
+    ``<Framework>/<header>`` is also searched for as ``Headers/<header>`` of
+    ``<Framework>.framework``, which then is the directory.
+    """
+    search_dirs = _search_dirs_with_defaults(
+        ctx, "path", parsed.hints, parsed.paths, parsed.no_default_path
+    )
+    suffixes = ["", *parsed.suffixes]
+
+    def framework_header() -> tuple[Path, Path] | None:
+        framework_dirs = list(search_dirs)
+        if not parsed.no_default_path:
+            framework_dirs += [
+                d for d in system_framework_dirs(ctx) if d not in search_dirs
+            ]
+        for name in parsed.names:
+            framework, _, header = name.partition("/")
+            if not framework or not header:
+                continue
+            for d in framework_dirs:
+                for suffix in suffixes:
+                    framework_dir = Path(d) / suffix / f"{framework}.framework"
+                    header_file = framework_dir / "Headers" / header
+                    if header_file.exists():
+                        return framework_dir.absolute(), header_file.absolute()
+        return None
+
+    def normal_header() -> tuple[Path, Path] | None:
+        for name, d in _name_dir_pairs(
+            parsed.names, search_dirs, parsed.names_per_dir
+        ):
+            for suffix in suffixes:
+                base_path = Path(d) / suffix
+                if (base_path / name).exists():
+                    return base_path.absolute(), (base_path / name).absolute()
+        return None
+
+    mode = _framework_search(ctx)
+    found = framework_header() if mode in ("FIRST", "ONLY") else None
+    if found is None and mode != "ONLY":
+        found = normal_header()
+    if found is None and mode == "LAST":
+        found = framework_header()
+    return found
+
+
 def handle_find_path(
     ctx: BuildContext, cmd: Command, args: list[str], strict: bool
 ) -> None:
@@ -469,22 +527,9 @@ def handle_find_path(
     if _is_already_resolved(ctx, var_name):
         return
 
-    search_dirs = _search_dirs_with_defaults(
-        ctx, "path", parsed.hints, parsed.paths, parsed.no_default_path
-    )
-
-    found_dir = None
-    for name, d in _name_dir_pairs(parsed.names, search_dirs, parsed.names_per_dir):
-        for suffix in [""] + parsed.suffixes:
-            base_path = Path(d) / suffix
-            if (base_path / name).exists():
-                found_dir = str(base_path.absolute())
-                break
-        if found_dir:
-            break
-
-    if found_dir:
-        _store_find_result(ctx, var_name, found_dir, parsed.no_cache)
+    found = _find_header(ctx, parsed)
+    if found:
+        _store_find_result(ctx, var_name, str(found[0]), parsed.no_cache)
     else:
         _store_find_result(ctx, var_name, f"{var_name}-NOTFOUND", parsed.no_cache)
         if parsed.required:
@@ -508,22 +553,9 @@ def handle_find_file(
     if _is_already_resolved(ctx, var_name):
         return
 
-    search_dirs = _search_dirs_with_defaults(
-        ctx, "path", parsed.hints, parsed.paths, parsed.no_default_path
-    )
-
-    found_file = None
-    for name, d in _name_dir_pairs(parsed.names, search_dirs, parsed.names_per_dir):
-        for suffix in [""] + parsed.suffixes:
-            candidate = Path(d) / suffix / name
-            if candidate.exists():
-                found_file = str(candidate.absolute())
-                break
-        if found_file:
-            break
-
-    if found_file:
-        _store_find_result(ctx, var_name, found_file, parsed.no_cache)
+    found = _find_header(ctx, parsed)
+    if found:
+        _store_find_result(ctx, var_name, str(found[1]), parsed.no_cache)
     else:
         _store_find_result(ctx, var_name, f"{var_name}-NOTFOUND", parsed.no_cache)
         if parsed.required:

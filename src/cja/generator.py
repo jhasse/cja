@@ -1118,9 +1118,39 @@ def _dependency_link_options(
     ]
 
 
+def _framework_include_dir(path: str) -> str | None:
+    """The directory of a framework that is an include directory, else None.
+
+    Like in CMake, on macOS the include directory ``<dir>/<name>.framework``,
+    as find_path() returns it for ``<name>/<header>``, makes the compiler
+    search ``<dir>`` for frameworks.
+    """
+    path = path.rstrip("/")
+    if platform.system() != "Darwin" or not path.endswith(".framework"):
+        return None
+    return os.path.dirname(path) or "."
+
+
 def _include_flag(path: str, source_dir: Path) -> str:
-    """Return the ``-I`` flag for an include directory, quoted if needed."""
+    """Return the ``-I`` flag for an include directory, quoted if needed.
+
+    It's ``-F`` for a framework, see _framework_include_dir().
+    """
+    framework_dir = _framework_include_dir(path)
+    if framework_dir is not None:
+        return _quote_if_spaced(f"-F{_ninja_flag_path(framework_dir, source_dir)}")
     return _quote_if_spaced(f"-I{_ninja_flag_path(path, source_dir)}")
+
+
+def _system_include_flag(path: str, source_dir: Path) -> str:
+    """Return the ``-isystem`` flag for an include directory, quoted if needed,
+    or ``-iframework`` for a framework."""
+    framework_dir = _framework_include_dir(path)
+    if framework_dir is not None:
+        return "-iframework " + _quote_if_spaced(
+            _ninja_flag_path(framework_dir, source_dir)
+        )
+    return "-isystem " + _quote_if_spaced(_ninja_flag_path(path, source_dir))
 
 
 def _is_system_dependency(
@@ -1249,7 +1279,8 @@ def _move_system_includes_last(
     source_dir: Path,
     implicit_dirs: frozenset[str],
 ) -> None:
-    """Turn the ``-I`` flags of system include directories into ``-isystem``.
+    """Turn the ``-I`` flags of system include directories into ``-isystem``,
+    and the ``-F`` flags of frameworks among them into ``-iframework``.
 
     Like CMake, they are moved after all other flags, and a directory that is
     also a normal include directory of the target becomes a system one, too.
@@ -1262,7 +1293,7 @@ def _move_system_includes_last(
     system_flags = {
         _include_flag(d, source_dir): None
         if _implicit_include_key(d) in implicit_dirs
-        else "-isystem " + _quote_if_spaced(_ninja_flag_path(d, source_dir))
+        else _system_include_flag(d, source_dir)
         for d in system_dirs
     }
     moved = dict.fromkeys(
@@ -2771,7 +2802,14 @@ def generate_ninja(
             for lib_name in expanded_link_libraries:
                 linked_lib = ctx.get_library(lib_name)
                 if linked_lib and linked_lib.lib_type == "INTERFACE":
-                    # Interface libraries contribute usage requirements only.
+                    # Interface libraries contribute usage requirements only,
+                    # and an imported one the library of its IMPORTED_LIBNAME:
+                    # one of the platform, e.g. opengl32 for OpenGL::GL.
+                    libname = linked_lib.imported and imported_property(
+                        linked_lib.properties, "IMPORTED_LIBNAME", build_type
+                    )
+                    if libname:
+                        link_flags.append(f"-l{libname}")
                     continue
                 if lib_name in object_lib_objects:
                     # Object library: add object files directly
@@ -4664,6 +4702,9 @@ def configure(
     ctx.set_cache("CMAKE_COMMAND", " ".join(ctx.cja_cmd))
     ctx.variables["CMAKE_C_COMPILER"] = ctx.c_compiler
     ctx.variables["CMAKE_CXX_COMPILER"] = ctx.cxx_compiler
+    # The languages are always enabled, whatever project() lists.
+    ctx.variables["CMAKE_C_COMPILER_LOADED"] = "1"
+    ctx.variables["CMAKE_CXX_COMPILER_LOADED"] = "1"
     ctx.variables["CMAKE_C_COMPILER_ID"] = _infer_compiler_id(ctx.c_compiler)
     ctx.variables["CMAKE_CXX_COMPILER_ID"] = _infer_compiler_id(ctx.cxx_compiler)
     ctx.variables["CMAKE_C_COMPILER_VERSION"] = _infer_compiler_version(ctx.c_compiler)

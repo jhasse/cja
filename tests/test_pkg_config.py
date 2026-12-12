@@ -327,6 +327,43 @@ def test_pkg_check_modules_versions(
     assert ctx.variables["TWO_cjabar_PREFIX"] == "/opt/cjabar"
 
 
+def test_pkg_check_modules_other_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """<prefix>_CFLAGS_OTHER and <prefix>_LDFLAGS_OTHER are the flags that
+    aren't -I, or -l and -L (FindCurses takes CURSES_CFLAGS from them), of all
+    the modules, and empty without any."""
+    _fake_pc_files(tmp_path, monkeypatch)
+    for name, cflags, libs in (
+        ("cjacurses", "-D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600", "-pthread"),
+        ("cjastatic", "-DCJA_STATICLIB", "-Wl,--as-needed"),
+    ):
+        (tmp_path / f"{name}.pc").write_text(
+            f"Name: {name}\nDescription: {name}\nVersion: 1\n"
+            f"Cflags: -I/opt/{name}/include {cflags}\n"
+            f"Libs: -L/opt/{name}/lib -l{name} {libs}\n"
+        )
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    commands = [
+        Command(name="pkg_check_modules", args=["ONE", "cjacurses"], line=1),
+        Command(
+            name="pkg_check_modules", args=["TWO", "cjacurses", "cjastatic"], line=2
+        ),
+        Command(name="pkg_check_modules", args=["NONE", "cjafoo"], line=3),
+    ]
+    process_commands(commands, ctx)
+
+    assert ctx.variables["ONE_CFLAGS_OTHER"] == "-D_DEFAULT_SOURCE;-D_XOPEN_SOURCE=600"
+    assert ctx.variables["ONE_LDFLAGS_OTHER"] == "-pthread"
+    assert ctx.variables["ONE_INCLUDE_DIRS"] == "/opt/cjacurses/include"
+    assert ctx.variables["TWO_CFLAGS_OTHER"] == (
+        "-D_DEFAULT_SOURCE;-D_XOPEN_SOURCE=600;-DCJA_STATICLIB"
+    )
+    assert ctx.variables["TWO_LDFLAGS_OTHER"] == "-pthread;-Wl,--as-needed"
+    assert ctx.variables["NONE_CFLAGS_OTHER"] == ""
+    assert ctx.variables["NONE_LDFLAGS_OTHER"] == ""
+
+
 def test_pkg_search_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """pkg_search_module() uses the first module that exists, like SDL's
     pkg_search_module(DBUS dbus-1 dbus)."""

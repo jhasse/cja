@@ -371,6 +371,33 @@ def test_imported_object_library(project: Path) -> None:
         )
 
 
+def test_imported_interface_library_libname(project: Path) -> None:
+    """Like in CMake, the IMPORTED_LIBNAME of an imported interface library
+    is linked by its name: a library of the platform, like the opengl32 of
+    FindOpenGL's OpenGL::GL on Windows. It can be set per configuration."""
+    ninja = _configure(
+        project,
+        "add_library(GL INTERFACE IMPORTED)\n"
+        "set_target_properties(GL PROPERTIES IMPORTED_LIBNAME opengl32)\n"
+        "add_library(GLU INTERFACE IMPORTED)\n"
+        "set_target_properties(GLU PROPERTIES IMPORTED_LIBNAME glu32"
+        " IMPORTED_LIBNAME_DEBUG glu32d INTERFACE_LINK_LIBRARIES GL)\n"
+        "add_library(none INTERFACE IMPORTED)\n"
+        "add_executable(app main.c)\n"
+        "target_link_libraries(app PRIVATE GLU none)\n"
+        "add_library(mid STATIC main.c)\n"
+        "target_link_libraries(mid PUBLIC GL)\n"
+        "add_executable(indirect main.c)\n"
+        "target_link_libraries(indirect PRIVATE mid)\n",
+        variables={"CMAKE_BUILD_TYPE": "Debug"},
+    )
+
+    assert "  libs = -lglu32d -lopengl32\n" in _edge(ninja, APP_FILE) + "\n"
+    assert "  libs = -lopengl32\n" in (
+        _edge(ninja, f"$builddir/indirect{EXE_EXT}") + "\n"
+    )
+
+
 def test_imported_library_without_location(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -130,6 +130,26 @@ def test_compiler_id_variables(tmp_path: Path) -> None:
     assert ctx.variables["CMAKE_CXX_COMPILER_FRONTEND_VARIANT"] == "GNU"
 
 
+def test_compiler_loaded_variables(tmp_path: Path) -> None:
+    """Modules like FindIconv only check what's part of the C library if
+    CMAKE_<LANG>_COMPILER_LOADED says that the language is enabled, which
+    C and C++ always are."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    (source_dir / "CMakeLists.txt").write_text(
+        "project(test_compiler_loaded C)\n"
+        "if(CMAKE_C_COMPILER_LOADED AND CMAKE_CXX_COMPILER_LOADED)\n"
+        "  set(LOADED yes)\n"
+        "endif()\n"
+    )
+
+    ctx = configure(source_dir, "build", strict=True, quiet=True)
+
+    assert ctx.variables["LOADED"] == "yes"
+    assert ctx.variables["CMAKE_C_COMPILER_LOADED"] == "1"
+    assert ctx.variables["CMAKE_CXX_COMPILER_LOADED"] == "1"
+
+
 def test_compile_features_variables(tmp_path: Path) -> None:
     """Projects like SDL check CMAKE_<LANG>_COMPILE_FEATURES before using them."""
     source_dir = tmp_path / "src"

@@ -1737,6 +1737,17 @@ def process_commands(
                         "GenerateExportHeader",
                         "GNUInstallDirs",
                     }
+                    # The modules of CMake include each other by their path,
+                    # e.g. ${CMAKE_CURRENT_LIST_DIR}/CheckSymbolExists.cmake,
+                    # and the ones implemented in cja have no file.
+                    builtin_file = Path(module_name)
+                    if (
+                        builtin_file.suffix == ".cmake"
+                        and builtin_file.stem in known_modules
+                        and builtin_file.parent == BUILTIN_MODULES_DIR
+                        and not builtin_file.exists()
+                    ):
+                        module_name = builtin_file.stem
                     if module_name == "CTest":
                         # CTest sets BUILD_TESTING to ON by default
                         if "BUILD_TESTING" not in ctx.variables:
@@ -3767,6 +3778,8 @@ int main() {{
                         all_includedirs = []
                         all_libdirs = []
                         all_prefixes = []
+                        all_cflags_other: list[str] = []
+                        all_ldflags_other: list[str] = []
 
                         for module in modules:
                             mod_name, exists_arg = _split_version(module)
@@ -3818,6 +3831,19 @@ int main() {{
                                         all_libraries.append(entry[2:])
                                     elif entry.startswith("-L"):
                                         all_lib_dirs.append(entry[2:])
+
+                                # The flags that aren't -I, or -l and -L
+                                for option, other_flags in (
+                                    ("--cflags-only-other", all_cflags_other),
+                                    ("--libs-only-other", all_ldflags_other),
+                                ):
+                                    other_res = subprocess.run(
+                                        ["pkg-config", option, mod_name],
+                                        capture_output=True,
+                                        text=True,
+                                        check=False,
+                                    )
+                                    other_flags.extend(shlex.split(other_res.stdout))
 
                                 # Fetch standard variables
                                 for var_name, target_list in [
@@ -3881,7 +3907,13 @@ int main() {{
                                 list(dict.fromkeys(all_prefixes))
                             )
                             ctx.variables[f"{prefix}_CFLAGS"] = cflags
+                            ctx.variables[f"{prefix}_CFLAGS_OTHER"] = ";".join(
+                                all_cflags_other
+                            )
                             ctx.variables[f"{prefix}_LDFLAGS"] = libs
+                            ctx.variables[f"{prefix}_LDFLAGS_OTHER"] = ";".join(
+                                all_ldflags_other
+                            )
                             ctx.variables.update(module_vars)
                             if cmd.name == "pkg_search_module":
                                 ctx.variables[f"{prefix}_MODULE_NAME"] = (
