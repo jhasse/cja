@@ -22,6 +22,8 @@ def _install_edges(ninja_file: Path) -> dict[str, tuple[str, str, str]]:
     """What a ninja file installs: by the installed file its rule, the file
     that's installed and the directory that's created for it."""
     content = re.sub(r" \$\n +", " ", ninja_file.read_text())
+    # The colon of a drive letter is escaped in the paths of a build statement.
+    content = content.replace("$:", ":")
     return {
         match.group(1): (match.group(2), match.group(3), match.group(4))
         for match in re.finditer(
