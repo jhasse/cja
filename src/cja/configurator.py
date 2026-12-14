@@ -2831,6 +2831,8 @@ int main() {{
                     verbatim = False
                     uses_terminal = False
                     expand_lists = False
+                    # IMPLICIT_DEPENDS takes pairs of a language and a file
+                    implicit_depends_file = False
                     cc_unsupported: list[str] = []
                     arg_idx = 0
                     current_section = None
@@ -2843,10 +2845,12 @@ int main() {{
                             "MAIN_DEPENDENCY",
                             "WORKING_DIRECTORY",
                             "DEPFILE",
+                            "IMPLICIT_DEPENDS",
                         ):
                             current_section = arg
                             if arg == "COMMAND":
                                 command_list.append([])
+                            implicit_depends_file = False
                         elif arg == "VERBATIM":
                             verbatim = True
                             current_section = None
@@ -2867,22 +2871,28 @@ int main() {{
                             "JOB_POOL",
                             "JOB_SERVER_AWARE",
                             "BYPRODUCTS",
-                            "IMPLICIT_DEPENDS",
                         ):
                             current_section = arg  # values for these are ignored
                         else:
                             if not arg:
                                 arg_idx += 1
                                 continue
-                            if current_section == "IMPLICIT_DEPENDS":
-                                cc_unsupported.append(current_section)
-                            elif current_section == "OUTPUT":
+                            section = current_section
+                            if section == "IMPLICIT_DEPENDS":
+                                # Like in CMake, the command depends on the
+                                # file. Only the Makefile generators of CMake
+                                # scan it for the files it includes, in the
+                                # way of the language, so that isn't done.
+                                if implicit_depends_file:
+                                    section = "DEPENDS"
+                                implicit_depends_file = not implicit_depends_file
+                            if section == "OUTPUT":
                                 outputs.append(ctx.custom_command_output(arg))
-                            elif current_section == "BYPRODUCTS":
+                            elif section == "BYPRODUCTS":
                                 byproducts.append(ctx.custom_command_output(arg))
-                            elif current_section == "COMMAND":
+                            elif section == "COMMAND":
                                 command_list[-1].append(arg)
-                            elif current_section == "DEPENDS":
+                            elif section == "DEPENDS":
                                 # Target names stay bare so the generator can
                                 # map them to built artifacts. File paths are
                                 # resolved relative to build/source as usual.
@@ -2896,11 +2906,11 @@ int main() {{
                                     depends.append(arg)
                                 else:
                                     depends.append(ctx.custom_command_dependency(arg))
-                            elif current_section == "MAIN_DEPENDENCY":
+                            elif section == "MAIN_DEPENDENCY":
                                 main_dependency = ctx.custom_command_dependency(arg)
-                            elif current_section == "WORKING_DIRECTORY":
+                            elif section == "WORKING_DIRECTORY":
                                 working_directory = arg
-                            elif current_section == "DEPFILE":
+                            elif section == "DEPFILE":
                                 depfile = arg
                         arg_idx += 1
 

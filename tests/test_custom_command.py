@@ -1399,3 +1399,46 @@ add_custom_target(all_literal ALL DEPENDS
 
     literal = (tmp_path / "build" / "literal.txt").read_text().split()
     assert literal == ["${VAR}", "b${VAR}", "value"]
+
+
+def test_implicit_depends_files_are_dependencies(tmp_path: Path) -> None:
+    """Like in CMake with Ninja, the command depends on the files of
+    IMPLICIT_DEPENDS, whatever their languages are. They aren't scanned for
+    the files they include, which only the Makefile generators of CMake do."""
+    from cja.generator import configure
+
+    (tmp_path / "CMakeLists.txt").write_text("""\
+cmake_minimum_required(VERSION 3.10)
+project(ImplicitDependsTest NONE)
+add_subdirectory(sub)
+""")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "CMakeLists.txt").write_text("""\
+add_custom_command(OUTPUT generated.c COMMAND gen generated.c)
+add_custom_command(OUTPUT out.txt COMMAND gen out.txt
+    DEPENDS dep.txt
+    IMPLICIT_DEPENDS C in.c CXX ${CMAKE_CURRENT_SOURCE_DIR}/in.cpp
+    VERBATIM
+    IMPLICIT_DEPENDS Fortran generated.c C)
+add_custom_command(OUTPUT both.txt COMMAND gen both.txt
+    IMPLICIT_DEPENDS C in.c DEPFILE both.d)
+""")
+    (tmp_path / "sub" / "in.c").write_text('#include "header.h"\n')
+    for name in ("dep.txt", "in.cpp", "header.h"):
+        (tmp_path / "sub" / name).write_text("")
+
+    configure(tmp_path, "build", strict=True)
+
+    ninja_content = re.sub(r" \$\n\s*", " ", (tmp_path / "build.ninja").read_text())
+    # The language without a file at the end is ignored
+    assert (
+        "build $builddir/sub/out.txt: custom_command sub/dep.txt sub/in.c sub/in.cpp"
+        " $builddir/sub/generated.c\n  cmd = "
+    ) in ninja_content
+    assert "header.h" not in ninja_content
+    # Like with the Ninja generators of CMake, also together with a DEPFILE
+    both = ninja_content[ninja_content.index("build $builddir/sub/both.txt:") :]
+    both = both[: both.index("\n\n")].splitlines()
+    assert both[0] == "build $builddir/sub/both.txt: custom_command sub/in.c"
+    assert any(line.startswith("  depfile = $builddir/") for line in both)
+    assert "  deps = gcc" in both
