@@ -7,8 +7,10 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from termcolor import colored
@@ -416,6 +418,41 @@ def _command_mode_env(args: list[str]) -> int:
     return result.returncode
 
 
+def _remove_directory(directory: str) -> None:
+    """Remove a directory with what's in it (-E remove_directory).
+
+    Like CMake, only the link itself if it's a symbolic link to a directory,
+    and also what's read-only.
+    """
+    if os.path.islink(directory):
+        os.unlink(directory)
+        return
+
+    def make_writable(
+        function: Callable[..., object], path: str, error: BaseException
+    ) -> None:
+        # What shutil.rmtree() couldn't remove: a read-only file on Windows,
+        # and elsewhere what's in a read-only directory.
+        if function not in (os.unlink, os.rmdir):
+            raise error
+        # Nothing outside of the directory is changed
+        parents = [] if path == directory else [os.path.dirname(path)]
+        for read_only in [*parents, path]:
+            if not os.path.islink(read_only):
+                os.chmod(read_only, os.stat(read_only).st_mode | stat.S_IWUSR)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(directory, onexc=make_writable)
+    else:
+        shutil.rmtree(
+            directory,
+            onerror=lambda function, path, exc_info: make_writable(
+                function, path, exc_info[1]
+            ),
+        )
+
+
 def cmd_command_mode(args: list[str]) -> int:
     """Run CMake-like command mode (-E)."""
     if not args:
@@ -437,6 +474,30 @@ def cmd_command_mode(args: list[str]) -> int:
         return 0
     elif cmd == "env":
         return _command_mode_env(cmd_args)
+    elif cmd == "remove_directory":
+        error_label = colored("error:", "red", attrs=["bold"])
+        if not cmd_args:
+            print(
+                f"{error_label} -E remove_directory requires at least 1 argument",
+                file=sys.stderr,
+            )
+            return 1
+        status = 0
+        for directory in cmd_args:
+            # Like in CMake, what isn't a directory is ignored, e.g. one that
+            # doesn't exist, and the other ones are still removed after an
+            # error.
+            if not os.path.isdir(directory):
+                continue
+            try:
+                _remove_directory(directory)
+            except OSError as e:
+                print(
+                    f'{error_label} Error removing directory "{directory}": {e.strerror}',
+                    file=sys.stderr,
+                )
+                status = 1
+        return status
     elif cmd == "touch":
         for f in cmd_args:
             p = Path(f)

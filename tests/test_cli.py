@@ -1,5 +1,6 @@
 """Tests for CLI argument handling."""
 
+import errno
 import importlib.metadata
 import os
 import platform
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from cja.cli import parse_define
+from cja.cli import cmd_command_mode, parse_define
 from cja.generator import _quote_ninja_cmd_part, configure
 from tests.helpers import copy_unignored_tree
 
@@ -428,6 +429,100 @@ def test_cli_command_mode_without_command(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == "error: -E requires a command\n"
+
+
+def _remove_directory(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "cja", "-E", "remove_directory", *args],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+
+
+def test_cli_remove_directory(tmp_path: Path) -> None:
+    """Like in CMake, cja -E remove_directory removes directories with what's
+    in them, and ignores what isn't a directory."""
+    (tmp_path / "a" / "nested" / "deeper").mkdir(parents=True)
+    (tmp_path / "a" / "nested" / "deeper" / "file.txt").write_text("a")
+    (tmp_path / "a" / "file.txt").write_text("a")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "file.txt").write_text("kept")
+
+    result = _remove_directory(tmp_path, "a", "missing", "file.txt", "", "empty")
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert [path.name for path in tmp_path.iterdir()] == ["file.txt"]
+
+
+def test_cli_remove_directory_of_symlink(tmp_path: Path) -> None:
+    """Like in CMake, only the link itself is removed, also inside of the
+    directory."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "file.txt").write_text("kept")
+    (tmp_path / "dir").mkdir()
+    try:
+        (tmp_path / "link").symlink_to("real", target_is_directory=True)
+        (tmp_path / "dir" / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+        (tmp_path / "dangling").symlink_to("missing")
+    except OSError:
+        pytest.skip("creating symlinks isn't permitted")
+
+    result = _remove_directory(tmp_path, "link", "dir", "dangling")
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["dangling", "real"]
+    assert (tmp_path / "dangling").is_symlink()
+    assert (tmp_path / "real" / "file.txt").read_text() == "kept"
+
+
+def test_cli_remove_directory_read_only(tmp_path: Path) -> None:
+    """Like CMake, also what's read-only: such a file can't be removed on
+    Windows, and elsewhere what's in such a directory can't."""
+    nested = tmp_path / "dir" / "nested"
+    nested.mkdir(parents=True)
+    for file in (nested / "file.txt", tmp_path / "dir" / "file.txt"):
+        file.write_text("a")
+        file.chmod(0o444)
+    for directory in (nested, tmp_path / "dir"):
+        directory.chmod(0o555)
+
+    result = _remove_directory(tmp_path, "dir")
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_remove_directory_without_arguments(tmp_path: Path) -> None:
+    result = _remove_directory(tmp_path)
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr == "error: -E remove_directory requires at least 1 argument\n"
+
+
+def test_cli_remove_directory_goes_on_after_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Like in CMake, the other directories are still removed."""
+    for name in ("locked", "other"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path)
+    rmdir = os.rmdir
+
+    def rmdir_unless_locked(path: str, **kwargs: int | None) -> None:
+        if Path(path).name == "locked":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        rmdir(path, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", rmdir_unless_locked)
+
+    assert cmd_command_mode(["remove_directory", "locked", "other"]) == 1
+
+    assert capsys.readouterr().err == (
+        f'error: Error removing directory "locked": {os.strerror(errno.EACCES)}\n'
+    )
+    assert [path.name for path in tmp_path.iterdir()] == ["locked"]
 
 
 def _copy(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
