@@ -1,6 +1,7 @@
 """Ninja build file generator."""
 
 import functools
+import hashlib
 import json
 import os
 import platform
@@ -2506,6 +2507,38 @@ def generate_ninja(
             if main_dep:
                 depends.insert(0, _resolve_dependency(main_dep))
 
+            depfile_variables: dict[str, str] = {}
+            depfile = _expand_genex(custom_cmd.depfile or "")
+            if depfile:
+                # Like in CMake, a relative DEPFILE and the relative paths in
+                # it are about the binary directory of the command, while
+                # ninja reads them as relative to where it runs. So the
+                # command ends with writing a depfile for ninja, which keeps
+                # the dependencies in its deps log and removes that file.
+                binary_dir = os.path.abspath(custom_cmd.binary_dir)
+                depfile = to_posix_path(
+                    os.path.abspath(resolve_cmake_path(depfile, Path(binary_dir)))
+                )
+                transformed = (
+                    f"CMakeFiles/d/{hashlib.sha256(depfile.encode()).hexdigest()}.d"
+                )
+                # Absolute paths, as a WORKING_DIRECTORY changes the directory
+                transform_args = [
+                    *(ctx.cja_cmd or _resolve_cja_cmd()),
+                    "--transform-depfile",
+                    depfile,
+                    to_posix_path(ctx.build_dir.absolute() / transformed),
+                    to_posix_path(binary_dir),
+                    to_posix_path(ctx.source_dir.absolute()),
+                ]
+                cmd_parts.append(
+                    " ".join(_quote_ninja_cmd_part(arg) for arg in transform_args)
+                )
+                depfile_variables = {
+                    "depfile": f"$builddir/{transformed}",
+                    "deps": "gcc",
+                }
+
             working_dir = custom_cmd.working_directory
             if working_dir:
                 cd_cmd = _cd_command(_expand_genex(working_dir), ctx.source_dir)
@@ -2518,7 +2551,7 @@ def generate_ninja(
                 "custom_command",
                 depends,
                 order_only=[node for node in used_targets if node not in depends] or None,
-                variables={"cmd": cmd_str},
+                variables={"cmd": cmd_str, **depfile_variables},
                 implicit_outputs=byproducts or None,
                 pool="console" if custom_cmd.uses_terminal else None,
             )

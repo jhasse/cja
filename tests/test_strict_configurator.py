@@ -18,8 +18,11 @@ def configure(tmp_path: Path, source: str, strict: bool = False) -> BuildContext
     ("source", "unsupported"),
     [
         (
-            "add_custom_command(OUTPUT out.txt COMMAND touch out.txt DEPFILE out.d)",
-            "add_custom_command(): DEPFILE",
+            (
+                "add_custom_command(OUTPUT out.txt COMMAND touch out.txt"
+                " IMPLICIT_DEPENDS C in.c)"
+            ),
+            "add_custom_command(): IMPLICIT_DEPENDS",
         ),
         (
             "add_custom_command(OUTPUT out.txt APPEND DEPENDS in.txt)",

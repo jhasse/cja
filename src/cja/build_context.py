@@ -136,6 +136,11 @@ class CustomCommand:
     defined_line: int = 0
     # Files that the commands may write as well, kept like the outputs
     byproducts: list[str] = field(default_factory=list)
+    # The DEPFILE that the commands write, with the files they depend on
+    depfile: str | None = None
+    # The directory the command was added in (its CMAKE_CURRENT_BINARY_DIR),
+    # which a relative depfile and the relative paths in it are about
+    binary_dir: str = ""
 
 
 @dataclass

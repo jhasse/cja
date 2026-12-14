@@ -2827,6 +2827,7 @@ int main() {{
                     depends: list[str] = []
                     main_dependency: str | None = None
                     working_directory: str | None = None
+                    depfile: str | None = None
                     verbatim = False
                     uses_terminal = False
                     expand_lists = False
@@ -2841,6 +2842,7 @@ int main() {{
                             "DEPENDS",
                             "MAIN_DEPENDENCY",
                             "WORKING_DIRECTORY",
+                            "DEPFILE",
                         ):
                             current_section = arg
                             if arg == "COMMAND":
@@ -2862,7 +2864,6 @@ int main() {{
                             pass
                         elif arg in (
                             "COMMENT",
-                            "DEPFILE",
                             "JOB_POOL",
                             "JOB_SERVER_AWARE",
                             "BYPRODUCTS",
@@ -2873,7 +2874,7 @@ int main() {{
                             if not arg:
                                 arg_idx += 1
                                 continue
-                            if current_section in ("DEPFILE", "IMPLICIT_DEPENDS"):
+                            if current_section == "IMPLICIT_DEPENDS":
                                 cc_unsupported.append(current_section)
                             elif current_section == "OUTPUT":
                                 outputs.append(ctx.custom_command_output(arg))
@@ -2899,6 +2900,8 @@ int main() {{
                                 main_dependency = ctx.custom_command_dependency(arg)
                             elif current_section == "WORKING_DIRECTORY":
                                 working_directory = arg
+                            elif current_section == "DEPFILE":
+                                depfile = arg
                         arg_idx += 1
 
                     if expand_lists and any(";" in a for c in command_list for a in c):
@@ -2919,6 +2922,11 @@ int main() {{
                                 defined_file=ctx.current_list_file,
                                 defined_line=cmd.line,
                                 byproducts=byproducts,
+                                depfile=depfile,
+                                binary_dir=ctx.variables.get(
+                                    "CMAKE_CURRENT_BINARY_DIR",
+                                    to_posix_path(ctx.build_dir),
+                                ),
                             )
                         )
 

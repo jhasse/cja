@@ -14,6 +14,7 @@ from pathlib import Path
 from termcolor import colored
 
 from . import __version__
+from .depfile import transform_depfile
 from .format import decode, find_style, format_source, source_command_specs
 from .format_specs import CmdSpec
 from .generator import configure, run_script, run_test_include, verify_globs
@@ -603,6 +604,13 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
 
+    parser.add_argument(
+        "--transform-depfile",
+        nargs=4,
+        metavar=("DEPFILE", "OUTPUT", "BINARY_DIR", "SOURCE_DIR"),
+        help=argparse.SUPPRESS,
+    )
+
     def add_configure_arguments(subparser: argparse.ArgumentParser, mode: str) -> None:
         # default=SUPPRESS so `cja --release build` keeps the parent flag
         subparser.add_argument(
@@ -745,6 +753,12 @@ def main() -> int:
         if args.run_test_include:
             include_file, build_dir = args.run_test_include
             return run_test_include(Path(include_file), Path(build_dir))
+
+        if args.transform_depfile:
+            depfile, output, binary_dir, source_dir = args.transform_depfile
+            return transform_depfile(
+                Path(depfile), Path(output), Path(binary_dir), Path(source_dir)
+            )
 
         if script_path is not None:
             return cmd_script(
