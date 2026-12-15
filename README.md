@@ -39,6 +39,10 @@ uv tool install cja
 * Instead of `cmake --install`, cja generates a phony `install` target that copies what `install()` lists.
   `CMAKE_INSTALL_PREFIX` is `_builddir_/install` by default, and it's set when configuring: there is no `--prefix` or
   `DESTDIR` for the installation.
+* `ExternalProject_Add()` uses cja itself for projects with a `CMakeLists.txt`, so CMake isn't needed for them either.
+  Its `CMAKE_COMMAND` option can be set to `cmake` for a project that cja doesn't support. What's linked to a library in
+  `BUILD_BYPRODUCTS` is always linked again after the steps of an external project ran. For a `GIT_REPOSITORY` that's
+  with each build, unless `UPDATE_DISCONNECTED` is set.
 * Colors for compiler diagnostics are enabled by default.
 * `_builddir_/compile_commands.json` is always generated.
 * More colorful, simplified output. For example, when downloading dependencies, cja shows progress bars using
@@ -77,7 +81,7 @@ reconfigures an existing build directory; without it, the existing configuration
 
 ### `-S` and `--build`
 
-Scripts written for CMake can call cja with the same arguments:
+Scripts written for CMake can call cja with the same arguments, which is also how `ExternalProject_Add()` does it:
 
 ```sh
 cja -S foo -B bar -G Ninja -C initial-cache.cmake -DCMAKE_INSTALL_PREFIX:PATH=/opt/foo

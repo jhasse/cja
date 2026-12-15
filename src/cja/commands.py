@@ -5087,7 +5087,7 @@ def configure_string(
     for i, part in enumerate(parts):
         if i % 2:
             value = ctx.variables.get(part)
-            if value is None and strict:
+            if value is None and strict and not ctx.in_bundled_module():
                 ctx.print_warning(f"undefined variable referenced: {part}", line)
             if value is None or value == UNDEFINED_VAR_SENTINEL:
                 value = ""

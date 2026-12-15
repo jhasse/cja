@@ -723,6 +723,14 @@ class BuildContext:
                 expanded_args.append(expanded)
         return expanded_args
 
+    def in_bundled_module(self) -> bool:
+        """Whether a module that comes with cja is processed.
+
+        The ones from CMake rely on undefined variables being empty, and
+        projects can't change them anyway, so there are no warnings about that.
+        """
+        return BUILTIN_MODULES_DIR in self.current_list_file.parents
+
     def raise_syntax_error(self, message: str, line: int) -> None:
         """Raise a SyntaxError with file and line information."""
         raise SyntaxError(message, (str(self.current_list_file), line, 0, ""))
@@ -761,12 +769,10 @@ class BuildContext:
                 return ""
 
         def replace_undefined(var_name: str) -> str:
-            # Modules from CMake rely on undefined variables being empty,
-            # and projects can't change cja's bundled modules anyway.
             if (
                 strict
                 and not allow_undefined_empty
-                and self.current_list_file.parent != BUILTIN_MODULES_DIR
+                and not self.in_bundled_module()
             ):
                 self.print_warning(f"undefined variable referenced: {var_name}", line)
             return ""

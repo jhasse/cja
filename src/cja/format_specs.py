@@ -157,6 +157,50 @@ FETCH_KWARGS = {
         "USES_TERMINAL_UPDATE",
     )
 }
+EXTERNAL_PROJECT_KWARGS = {
+    **FETCH_KWARGS,
+    **{
+        name: "*"
+        for name in (
+            "BUILD_ALWAYS",
+            "BUILD_ENVIRONMENT_MODIFICATION",
+            "BUILD_JOB_SERVER_AWARE",
+            "CMAKE_COMMAND",
+            "CMAKE_GENERATOR_INSTANCE",
+            "CMAKE_GENERATOR_PLATFORM",
+            "CMAKE_GENERATOR_TOOLSET",
+            "CONFIGURE_ENVIRONMENT_MODIFICATION",
+            "CONFIGURE_HANDLED_BY_BUILD",
+            "CVS_MODULE",
+            "CVS_REPOSITORY",
+            "CVS_TAG",
+            "HG_REPOSITORY",
+            "HG_TAG",
+            "INACTIVITY_TIMEOUT",
+            "INDEPENDENT_STEP_TARGETS",
+            "INSTALL_BYPRODUCTS",
+            "INSTALL_ENVIRONMENT_MODIFICATION",
+            "INSTALL_JOB_SERVER_AWARE",
+            "LOG_DIR",
+            "LOG_MERGED_STDOUTERR",
+            "LOG_PATCH",
+            "LOG_TEST",
+            "NETRC",
+            "NETRC_FILE",
+            "STEP_TARGETS",
+            "SVN_PASSWORD",
+            "SVN_TRUST_CERT",
+            "SVN_USERNAME",
+            "TEST_AFTER_INSTALL",
+            "TEST_BEFORE_INSTALL",
+            "TEST_ENVIRONMENT_MODIFICATION",
+            "TEST_EXCLUDE_FROM_MAIN",
+            "TLS_VERSION",
+            "USES_TERMINAL_PATCH",
+            "USES_TERMINAL_TEST",
+        )
+    },
+}
 CPM_KWARGS = {
     name: "*"
     for name in (
@@ -556,7 +600,33 @@ SPECS: dict[str, CmdSpec] = {
         kwargs={"WORKING_DIRECTORY": 1, "COMMENT": "*", "CONFIG_FILE": 1},
     ),
     "ExternalProject_Add": spec(
-        "*", kwargs=FETCH_KWARGS, spelling="ExternalProject_Add"
+        "*", kwargs=EXTERNAL_PROJECT_KWARGS, spelling="ExternalProject_Add"
+    ),
+    "ExternalProject_Add_Step": spec(
+        "*",
+        kwargs={
+            "ALWAYS": 1,
+            "BYPRODUCTS": "*",
+            "COMMAND": SHELL,
+            "COMMENT": "*",
+            "DEPENDEES": "*",
+            "DEPENDERS": "*",
+            "DEPENDS": "*",
+            "ENVIRONMENT_MODIFICATION": "*",
+            "EXCLUDE_FROM_MAIN": 1,
+            "INDEPENDENT": 1,
+            "JOB_SERVER_AWARE": 1,
+            "LOG": 1,
+            "USES_TERMINAL": 1,
+            "WORKING_DIRECTORY": 1,
+        },
+        spelling="ExternalProject_Add_Step",
+    ),
+    "ExternalProject_Add_StepDependencies": spec(
+        "+", spelling="ExternalProject_Add_StepDependencies"
+    ),
+    "ExternalProject_Add_StepTargets": spec(
+        "+", spelling="ExternalProject_Add_StepTargets"
     ),
     "ExternalProject_Get_Property": spec("+", spelling="ExternalProject_Get_Property"),
     "FetchContent_Declare": spec(
