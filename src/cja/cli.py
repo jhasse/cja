@@ -10,6 +10,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from .format import decode, find_style, format_source, source_command_specs
 from .format_specs import CmdSpec
 from .generator import configure, run_script, run_test_include, verify_globs
 from .project import project_command_specs, project_root
+from .utils import extract_archive
 
 
 def _get_version() -> str:
@@ -453,6 +455,93 @@ def _remove_directory(directory: str) -> None:
         )
 
 
+def _command_mode_rm(args: list[str]) -> int:
+    """Remove files and, with -r, directories (-E rm)."""
+    error_label = colored("error:", "red", attrs=["bold"])
+    flags = ""
+    while args and args[0].startswith("-"):
+        flag, *args = args
+        if flag == "--":
+            break
+        if flag.strip("-rRf"):
+            print(f"{error_label} -E rm: unknown option '{flag}'", file=sys.stderr)
+            return 1
+        flags += flag
+    if not args:
+        print(f"{error_label} -E rm: missing file or directory to remove", file=sys.stderr)
+        return 1
+    recursive = "r" in flags or "R" in flags
+    status = 0
+    for path in args:
+        try:
+            if recursive and os.path.isdir(path):
+                _remove_directory(path)
+            else:
+                os.unlink(path)
+        except FileNotFoundError:
+            if "f" not in flags:
+                print(
+                    f"{error_label} File to remove does not exist and force is not set: {path}",
+                    file=sys.stderr,
+                )
+                status = 1
+        except OSError as e:
+            print(f'{error_label} Error removing "{path}": {e.strerror}', file=sys.stderr)
+            status = 1
+    return status
+
+
+def _command_mode_copy_directory(args: list[str]) -> int:
+    """Copy the contents of directories into another one (-E copy_directory)."""
+    error_label = colored("error:", "red", attrs=["bold"])
+    if len(args) < 2:
+        print(
+            f"{error_label} -E copy_directory requires at least 2 arguments",
+            file=sys.stderr,
+        )
+        return 1
+    *sources, destination = args
+    for source in sources:
+        try:
+            # Like in CMake, the copies of the files are new ones
+            shutil.copytree(
+                source, destination, copy_function=shutil.copy, dirs_exist_ok=True
+            )
+        except OSError as e:
+            print(
+                f'{error_label} Error copying directory from "{source}" to '
+                f'"{destination}": {e.strerror or e}',
+                file=sys.stderr,
+            )
+            return 1
+    return 0
+
+
+def _command_mode_tar(args: list[str]) -> int:
+    """Extract an archive into the current directory (-E tar xf)."""
+    error_label = colored("error:", "red", attrs=["bold"])
+    options = [arg for arg in args[2:] if arg.startswith("--")]
+    # Like CMake, the kind of archive is detected, so e.g. "z" is just ignored.
+    if (
+        len(args) != 2 + len(options)
+        or not {"x", "f"} <= set(args[0]) <= set("-xfvzjJ")
+        or not {*options} <= {"--touch"}
+    ):
+        print(
+            f"{error_label} -E tar only supports: tar xf <archive> [--touch]",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        extract_archive(
+            Path(args[1]), Path.cwd(), preserve_timestamps="--touch" not in options
+        )
+    except (OSError, RuntimeError) as e:
+        print(f"{error_label} Problem extracting tar: {args[1]}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_command_mode(args: list[str]) -> int:
     """Run CMake-like command mode (-E)."""
     if not args:
@@ -498,6 +587,21 @@ def cmd_command_mode(args: list[str]) -> int:
                 )
                 status = 1
         return status
+    elif cmd == "rm":
+        return _command_mode_rm(cmd_args)
+    elif cmd == "copy_directory":
+        return _command_mode_copy_directory(cmd_args)
+    elif cmd == "tar":
+        return _command_mode_tar(cmd_args)
+    elif cmd == "sleep":
+        try:
+            for seconds in cmd_args:
+                time.sleep(float(seconds))
+        except ValueError:
+            error_label = colored("error:", "red", attrs=["bold"])
+            print(f"{error_label} -E sleep: not a number of seconds", file=sys.stderr)
+            return 1
+        return 0
     elif cmd == "touch":
         for f in cmd_args:
             p = Path(f)

@@ -7,6 +7,7 @@ import platform
 import signal
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -1017,3 +1018,86 @@ target_compile_definitions(myexe PRIVATE RET=${RET})
         assert result.returncode == ret, result.stderr
     assert (source_dir / "out" / f"myexe{EXE_EXT}").exists()
     assert not (source_dir / "build").exists()
+
+
+def _cja(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "cja", *args],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        check=False,
+    )
+
+
+def test_cli_rm(tmp_path: Path) -> None:
+    def rm(*args: str) -> tuple[int, str]:
+        result = _cja(tmp_path, "-E", "rm", *args)
+        return result.returncode, result.stderr
+
+    (tmp_path / "dir" / "nested").mkdir(parents=True)
+    for name in ("file", "-dash", "kept"):
+        (tmp_path / name).touch()
+
+    assert rm("--", "file", "-dash") == (0, "")
+    assert rm("-f", "missing") == (0, "")
+    code, error = rm("missing")
+    assert code == 1 and "File to remove does not exist" in error
+    code, error = rm("dir")
+    assert code == 1 and "Error removing" in error
+    assert rm("-rf", "dir", "missing") == (0, "")
+    code, error = rm("-x", "kept")
+    assert code == 1 and "unknown option '-x'" in error
+    assert [path.name for path in tmp_path.iterdir()] == ["kept"]
+
+
+def test_cli_copy_directory(tmp_path: Path) -> None:
+    """Like in CMake, the contents are copied, as new files."""
+    (tmp_path / "a" / "nested").mkdir(parents=True)
+    (tmp_path / "a" / "nested" / "file.txt").write_text("a")
+    os.utime(tmp_path / "a" / "nested" / "file.txt", (1, 1))
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "file.txt").write_text("b")
+
+    assert _cja(tmp_path, "-E", "copy_directory", "a", "b", "to/out").returncode == 0
+
+    copied = tmp_path / "to" / "out" / "nested" / "file.txt"
+    assert copied.read_text() == "a"
+    assert copied.stat().st_mtime > 1
+    assert (tmp_path / "to" / "out" / "file.txt").read_text() == "b"
+    assert _cja(tmp_path, "-E", "copy_directory", "missing", "out").returncode == 1
+    assert _cja(tmp_path, "-E", "copy_directory", "a").returncode == 1
+
+
+@pytest.mark.parametrize("touch", [False, True])
+def test_cli_tar(tmp_path: Path, touch: bool) -> None:
+    """The kind of archive is detected, whatever the file is called."""
+    (tmp_path / "file.txt").write_text("content")
+    os.utime(tmp_path / "file.txt", (1_000_000_000, 1_000_000_000))
+    with tarfile.open(tmp_path / "archive", "w:gz") as tar:
+        tar.add(tmp_path / "file.txt", "dir/file.txt")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = _cja(out, "-E", "tar", "xf", "../archive", *(["--touch"] if touch else []))
+
+    assert result.returncode == 0, result.stderr
+    extracted = out / "dir" / "file.txt"
+    assert extracted.read_text() == "content"
+    assert (extracted.stat().st_mtime == 1_000_000_000) == (not touch)
+
+
+def test_cli_tar_errors(tmp_path: Path) -> None:
+    (tmp_path / "file.txt").write_text("content")
+    result = _cja(tmp_path, "-E", "tar", "xf", "file.txt")
+    assert result.returncode == 1
+    assert "Problem extracting tar: file.txt" in result.stderr
+    for args in (["cf", "a.tar", "file.txt"], ["xf"], [], ["xf", "a.tar", "--format=7zip"]):
+        result = _cja(tmp_path, "-E", "tar", *args)
+        assert result.returncode == 1
+        assert "only supports" in result.stderr
+
+
+def test_cli_sleep(tmp_path: Path) -> None:
+    assert _cja(tmp_path, "-E", "sleep", "0", "0.01").returncode == 0
+    assert _cja(tmp_path, "-E", "sleep", "soon").returncode == 1

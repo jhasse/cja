@@ -68,7 +68,11 @@ def test_build_dirs(tmp_path: Path) -> None:
 
 
 def test_command_mode(tmp_path: Path) -> None:
-    assert complete("cja -E copy", tmp_path) == ["copy", "copy_if_different"]
+    assert complete("cja -E copy", tmp_path) == [
+        "copy",
+        "copy_directory",
+        "copy_if_different",
+    ]
     assert complete("cja -E re", tmp_path) == ["remove_directory"]
 
 
