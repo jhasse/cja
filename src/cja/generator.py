@@ -1609,13 +1609,20 @@ def generate_ninja(
         n.newline()
 
         cmake_deps: list[str] = []
+        # The ones that configuring generates in the build directory
+        generated_cmake_deps: list[str] = []
+        resolved_build_dir = ctx.build_dir.resolve()
         seen_deps: set[str] = set()
         for cmake_path in sorted(ctx.cmake_files, key=lambda p: str(p)):
             if cmake_path.name == "CMakeLists.txt" or cmake_path.suffix == ".cmake":
                 rel = make_relative(str(cmake_path), ctx.source_dir)
                 if rel not in seen_deps:
-                    cmake_deps.append(rel)
                     seen_deps.add(rel)
+                    if cmake_path.is_relative_to(resolved_build_dir):
+                        if not cmake_path.exists():
+                            continue  # Only needed for configuring
+                        generated_cmake_deps.append(rel)
+                    cmake_deps.append(rel)
         # CONFIGURE_DEPENDS globs: ninja restats the watched directories, which
         # change when entries are added, removed, or renamed. That only runs the
         # glob check, which touches its stamp (and so triggers reconfigure) when
@@ -4607,6 +4614,22 @@ def generate_ninja(
                 ctx.build_dir.mkdir(parents=True, exist_ok=True)
                 cja_json_path = ctx.build_dir / "cja.json"
                 cja_json_path.write_text(json.dumps(cja_json) + "\n")
+
+        # Like in CMake, configure again if a file that does that is missing,
+        # e.g. because the build directory was removed, instead of failing as
+        # nothing makes it.
+        if generated_cmake_deps:
+            made_by_commands = {
+                make_relative(
+                    str(ctx.source_dir / output.replace("$builddir", builddir, 1)),
+                    ctx.source_dir,
+                )
+                for output in output_origins
+            }
+            for dep in generated_cmake_deps:
+                if dep not in made_by_commands:
+                    n.build(dep, "phony")
+            n.newline()
 
         # "all" phony target (matches CMake behavior)
         if default_targets:

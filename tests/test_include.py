@@ -1,5 +1,7 @@
 """Tests for include command."""
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -147,3 +149,29 @@ def test_include_txt_file(tmp_path: Path) -> None:
     assert ninja_file.exists()
     content = ninja_file.read_text()
     assert "main" in content
+
+
+def test_missing_generated_file_configures_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the build directory, the manifest can still be updated: what's
+    included from there is generated again."""
+    (tmp_path / "in.cmake").write_text("set(x 1)\n")
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(generated NONE)\n"
+        "configure_file(in.cmake ${CMAKE_BINARY_DIR}/out.cmake)\n"
+        "include(${CMAKE_BINARY_DIR}/out.cmake)\n"
+        "file(WRITE ${CMAKE_BINARY_DIR}/removed.cmake [[]])\n"
+        "include(${CMAKE_BINARY_DIR}/removed.cmake)\n"
+        "file(REMOVE ${CMAKE_BINARY_DIR}/removed.cmake)\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    configure(tmp_path, "build", strict=True)
+    shutil.rmtree(tmp_path / "build")
+    for expected in ("Re-running cja", "no work to do"):
+        result = subprocess.run(
+            ["ninja"], cwd=tmp_path, capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0, result.stdout
+        assert expected in result.stdout
