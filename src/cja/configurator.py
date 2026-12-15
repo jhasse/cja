@@ -12,7 +12,7 @@ import tempfile
 import typing
 import urllib.request
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from rich.progress import (
@@ -722,8 +722,8 @@ def _unsupported_fetchcontent_args(args: list[str]) -> list[str]:
 def _run_pipeline(
     commands: list[list[str]],
     cwd: str | None,
-    stdout: int | None,
-    stderr: int | None,
+    stdout: int | typing.IO[bytes] | None,
+    stderr: int | typing.IO[bytes] | None,
 ) -> tuple[list[int | None], str, str]:
     """Run commands connected by pipes, like execute_process().
 
@@ -765,6 +765,42 @@ def _run_pipeline(
         returncodes = [proc.wait() if proc else None for proc in procs]
         error_file.seek(0)
         return returncodes, output, error_file.read()
+
+
+def _run_redirected_pipeline(
+    ctx: BuildContext,
+    cmd: Command,
+    commands: list[list[str]],
+    cwd: str | None,
+    stdout: int | None,
+    stderr: int | None,
+    redirections: dict[str, str],
+) -> tuple[list[int | None], str, str]:
+    """Run commands like _run_pipeline(), with the OUTPUT_FILE and ERROR_FILE
+    of execute_process() among the redirections.
+
+    Like in CMake, the files are relative to the working directory, and both
+    can be the same one.
+    """
+    files: dict[str, typing.IO[bytes]] = {}
+    with ExitStack() as opened_files:
+        try:
+            for name in redirections.values():
+                if name not in files:
+                    files[name] = opened_files.enter_context(
+                        open(Path(cwd or ".") / name, "wb")
+                    )
+        except OSError as e:
+            ctx.print_error(
+                f"execute_process could not open {e.filename}: {e.strerror}", cmd.line
+            )
+            raise SystemExit(1) from None
+        return _run_pipeline(
+            commands,
+            cwd,
+            files.get(redirections.get("OUTPUT_FILE", ""), stdout),
+            files.get(redirections.get("ERROR_FILE", ""), stderr),
+        )
 
 
 def process_commands(
@@ -4034,6 +4070,8 @@ int main() {{
                 output_strip = False
                 error_strip = False
                 command_error_is_fatal: str | None = None
+                # The files of OUTPUT_FILE and ERROR_FILE
+                redirections: dict[str, str] = {}
 
                 arg_idx = 0
                 while arg_idx < len(args):
@@ -4070,12 +4108,11 @@ int main() {{
                         output_strip = True
                     elif arg == "ERROR_STRIP_TRAILING_WHITESPACE":
                         error_strip = True
-                    elif arg in (
-                        "INPUT_FILE",
-                        "OUTPUT_FILE",
-                        "ERROR_FILE",
-                        "TIMEOUT",
-                    ):
+                    elif arg in ("OUTPUT_FILE", "ERROR_FILE"):
+                        arg_idx += 1
+                        if arg_idx < len(args):
+                            redirections[arg] = args[arg_idx]
+                    elif arg in ("INPUT_FILE", "TIMEOUT"):
                         ctx.check_unsupported_args(cmd, [arg], strict)
                         arg_idx += 1
                     elif arg in ("COMMAND_ECHO", "ENCODING"):
@@ -4111,11 +4148,14 @@ int main() {{
                     # empty produce no argument. An empty command (e.g. only
                     # undefined variables were referenced) is treated like
                     # "command not found" rather than crashing.
-                    returncodes, stdout_text, stderr_text = _run_pipeline(
+                    returncodes, stdout_text, stderr_text = _run_redirected_pipeline(
+                        ctx,
+                        cmd,
                         [[a for a in c if a != ""] for c in commands_list],
                         working_directory,
                         stdout_setting,
                         stderr_setting,
+                        redirections,
                     )
                     exit_codes = [1 if code is None else code for code in returncodes]
 

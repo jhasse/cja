@@ -33,8 +33,8 @@ def configure(tmp_path: Path, source: str, strict: bool = False) -> BuildContext
             "add_custom_command(): POST_BUILD",
         ),
         (
-            "execute_process(COMMAND echo a OUTPUT_FILE out.txt)",
-            "execute_process(): OUTPUT_FILE",
+            "execute_process(COMMAND echo a INPUT_FILE in.txt)",
+            "execute_process(): INPUT_FILE",
         ),
         (
             "try_compile(RES ${CMAKE_BINARY_DIR} SOURCES a.c LINK_LIBRARIES m)",

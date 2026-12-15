@@ -394,3 +394,37 @@ def test_execute_process_arguments_are_expanded_once(tmp_path: Path) -> None:
     process_commands(commands, ctx, strict=True)
 
     assert ctx.variables["OUT"] == "${VAR} ${VAR}"
+
+
+def test_execute_process_output_files(tmp_path: Path) -> None:
+    """Like in CMake, OUTPUT_FILE and ERROR_FILE are relative to the working
+    directory, can be the same, and leave nothing for the variables."""
+    (tmp_path / "sub").mkdir()
+    code = "import sys; print('out', flush=True); print('err', file=sys.stderr)"
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    base = ["COMMAND", sys.executable, "-c", code, "WORKING_DIRECTORY", str(tmp_path / "sub")]
+    for files in (
+        ["OUTPUT_FILE", "out.txt", "ERROR_FILE", "err.txt"],
+        ["OUTPUT_FILE", "both.txt", "ERROR_FILE", "both.txt", "OUTPUT_VARIABLE", "OUT"],
+    ):
+        args = [*base, *files]
+        command = Command(
+            name="execute_process", args=args, is_quoted=[True] * len(args), line=1
+        )
+        process_commands([command], ctx, strict=True)
+
+    assert (tmp_path / "sub" / "out.txt").read_text() == "out\n"
+    assert (tmp_path / "sub" / "err.txt").read_text() == "err\n"
+    assert (tmp_path / "sub" / "both.txt").read_text() == "out\nerr\n"
+    assert ctx.variables["OUT"] == ""
+
+
+def test_execute_process_output_file_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    path = str(tmp_path / "missing" / "out.txt")
+    args = ["COMMAND", sys.executable, "--version", "OUTPUT_FILE", path]
+    with pytest.raises(SystemExit):
+        process_commands([Command(name="execute_process", args=args, line=1)], ctx)
+    assert "execute_process could not open" in capsys.readouterr().err
