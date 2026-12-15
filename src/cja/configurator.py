@@ -796,7 +796,7 @@ def _run_redirected_pipeline(
             )
             raise SystemExit(1) from None
         return _run_pipeline(
-            commands,
+            [ctx.expand_cja_command(command) for command in commands],
             cwd,
             files.get(redirections.get("OUTPUT_FILE", ""), stdout),
             files.get(redirections.get("ERROR_FILE", ""), stderr),

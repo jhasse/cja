@@ -377,6 +377,18 @@ class BuildContext:
 
         return leave
 
+    def expand_cja_command(self, command: list[str]) -> list[str]:
+        """Replace ${CMAKE_COMMAND} in a command that is run directly.
+
+        It's a single argument, even if cja is started with several of them.
+        """
+        if len(self.cja_cmd) < 2:
+            return command
+        joined = " ".join(self.cja_cmd)
+        return [
+            part for arg in command for part in (self.cja_cmd if arg == joined else [arg])
+        ]
+
     def default_install_prefix(self) -> str:
         """cja installs into the build directory unless told otherwise."""
         return to_posix_path(self.build_dir / "install")

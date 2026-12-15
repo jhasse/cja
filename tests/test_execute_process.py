@@ -428,3 +428,13 @@ def test_execute_process_output_file_error(
     with pytest.raises(SystemExit):
         process_commands([Command(name="execute_process", args=args, line=1)], ctx)
     assert "execute_process could not open" in capsys.readouterr().err
+
+
+def test_execute_process_cmake_command(tmp_path: Path) -> None:
+    """CMAKE_COMMAND is one argument, also if cja is started with several."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.cja_cmd = [sys.executable, "-m", "cja"]
+    ctx.variables["CMAKE_COMMAND"] = " ".join(ctx.cja_cmd)
+    args = ["COMMAND", "${CMAKE_COMMAND}", "-E", "echo", "hi", "OUTPUT_VARIABLE", "OUT"]
+    process_commands([Command(name="execute_process", args=args, line=1)], ctx)
+    assert ctx.variables["OUT"] == "hi\n"
