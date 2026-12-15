@@ -298,6 +298,8 @@ class BuildContext:
     # The directory that each directory was added from, by their keys in
     # directory_properties; the top-level directory has none
     directory_parents: dict[str, str] = field(default_factory=dict)
+    # The properties of define_property(DIRECTORY ... INHERITED)
+    inherited_directory_properties: set[str] = field(default_factory=set)
     # How many add_subdirectory()/FetchContent levels below the top-level
     # directory we are, so "cja run" can prefer the shallowest executable
     directory_depth: int = 0
@@ -553,6 +555,20 @@ class BuildContext:
     def directory_key(self, source_dir: Path) -> str:
         """The key of a directory in directory_properties, like set_property() uses."""
         return resolve_cmake_path(str(source_dir), source_dir)
+
+    def directory_property(self, directory: str, prop: str) -> str | None:
+        """A property of a directory, by its key in directory_properties.
+
+        Like in CMake, an INHERITED one that isn't set there is the one of the
+        directory that it was added from, and finally the global one.
+        """
+        value = self.directory_properties.get(directory, {}).get(prop)
+        if prop not in self.inherited_directory_properties:
+            return value
+        while value is None and directory in self.directory_parents:
+            directory = self.directory_parents[directory]
+            value = self.directory_properties.get(directory, {}).get(prop)
+        return self.global_properties.get(prop) if value is None else value
 
     def custom_command_output(self, path: str) -> str:
         """How the output of a custom command is kept: relative to the build

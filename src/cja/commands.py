@@ -1735,7 +1735,7 @@ def handle_get_property(
     elif scope_type == "DIRECTORY":
         directory = scope_args[0] if scope_args else str(ctx.current_source_dir)
         abs_dir = resolve_cmake_path(directory, ctx.current_source_dir)
-        value = ctx.directory_properties.get(abs_dir, {}).get(prop_name)
+        value = ctx.directory_property(abs_dir, prop_name)
 
     elif scope_type == "TEST":
         if not scope_args:
@@ -1864,13 +1864,13 @@ def handle_get_directory_property(
         cmd, [arg for arg in args[1:-1] if arg in ("DIRECTORY", "DEFINITION")], strict
     )
 
-    directory = ctx.directory_properties.get(ctx.directory_key(ctx.current_source_dir), {})
+    value = ctx.directory_property(ctx.directory_key(ctx.current_source_dir), prop_name)
     if prop_name == "PARENT_DIRECTORY":
         # For now, we don't support DIRECTORY <dir> argument properly,
         # just return parent of current directory
         ctx.variables[var_name] = ctx.parent_directory
-    elif prop_name in directory or prop_name == "SYSTEM":
-        ctx.variables[var_name] = directory.get(prop_name, "")
+    elif value is not None or prop_name in ("SYSTEM", *ctx.inherited_directory_properties):
+        ctx.variables[var_name] = value or ""
     else:
         if strict:
             ctx.print_warning(

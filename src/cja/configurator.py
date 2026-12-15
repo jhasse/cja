@@ -2561,9 +2561,12 @@ int main() {{
                 handle_get_property(ctx, cmd, args, strict)
 
             case "define_property":
-                # define_property() only registers metadata (BRIEF_DOCS / FULL_DOCS)
-                # and has no effect on property values, so it is a no-op here.
-                pass
+                # define_property(<scope> PROPERTY <name> [INHERITED]
+                #   [BRIEF_DOCS ...] [FULL_DOCS ...] [INITIALIZE_FROM_VARIABLE ...])
+                # The documentation isn't needed, and only the properties of
+                # directories are inherited.
+                if len(args) >= 4 and args[0] == "DIRECTORY" and args[3] == "INHERITED":
+                    ctx.inherited_directory_properties.add(args[2])
 
             case "get_cmake_property":
                 # get_cmake_property(<variable> <property>)

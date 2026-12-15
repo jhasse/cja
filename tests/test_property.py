@@ -1,5 +1,7 @@
 """Tests for set_property and get_property commands."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -495,3 +497,48 @@ def test_get_cmake_property() -> None:
     assert ctx.variables["CACHED"].split(";") == ["A_CACHED"]
     assert ctx.variables["PROP"] == "x"
     assert ctx.variables["MISSING"] == "NOTFOUND"
+
+
+def test_inherited_directory_property(tmp_path: Path) -> None:
+    """A property of define_property(DIRECTORY ... INHERITED) that isn't set is
+    the one of the parent directory, and at last the global one."""
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "CMakeLists.txt").write_text("""\
+cmake_minimum_required(VERSION 3.20)
+project(inherited NONE)
+define_property(DIRECTORY PROPERTY MINE INHERITED)
+get_property(value DIRECTORY PROPERTY MINE)
+get_property(is_set DIRECTORY PROPERTY MINE SET)
+message(STATUS "unset: '${value}' ${is_set}")
+set_property(GLOBAL PROPERTY MINE global)
+get_property(value DIRECTORY PROPERTY MINE)
+message(STATUS "top: ${value}")
+set_property(DIRECTORY PROPERTY MINE top)
+set_property(DIRECTORY PROPERTY OTHER top)
+add_subdirectory(a)
+""")
+    (tmp_path / "a" / "CMakeLists.txt").write_text("""\
+add_subdirectory(b)
+set_property(DIRECTORY PROPERTY MINE a)
+get_directory_property(value MINE)
+message(STATUS "a: ${value}")
+""")
+    (tmp_path / "a" / "b" / "CMakeLists.txt").write_text("""\
+get_property(value DIRECTORY PROPERTY MINE)
+get_property(other DIRECTORY PROPERTY OTHER)
+get_directory_property(same MINE)
+message(STATUS "b: ${value} ${same} '${other}'")
+""")
+    result = subprocess.run(
+        [sys.executable, "-m", "cja", "--strict"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines()[:4] == [
+        "unset: '' 0",
+        "top: global",
+        "b: top top ''",
+        "a: a",
+    ]
