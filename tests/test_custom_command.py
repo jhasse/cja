@@ -1505,6 +1505,32 @@ add_custom_target(all_files ALL DEPENDS out.txt)
     assert "touch" not in output
 
 
+def test_library_of_custom_command_is_dependency(tmp_path: Path) -> None:
+    """A library given by its path that a command of the build makes is built
+    before what's linked to it, which is linked again when it changes."""
+    (tmp_path / "main.c").write_text("int f(void); int main(void) { return f(); }\n")
+    (tmp_path / "f.c").write_text("int f(void) { return 0; }\n")
+    output = _configure_and_build(
+        tmp_path,
+        """\
+add_library(f STATIC f.c)
+set(copy ${CMAKE_CURRENT_BINARY_DIR}/copied/copy${CMAKE_STATIC_LIBRARY_SUFFIX})
+add_custom_command(OUTPUT stamp BYPRODUCTS ${copy}
+  COMMAND ${CMAKE_COMMAND} -E make_directory copied
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:f> ${copy}
+  COMMAND ${CMAKE_COMMAND} -E touch stamp
+  DEPENDS f
+  COMMENT "Copying the library")
+add_executable(app main.c)
+target_link_libraries(app PRIVATE ${copy})
+""",
+    )
+    assert output.index("Copying the library") < output.index("Linking C executable")
+    assert "no work to do" in _ninja(tmp_path)
+    (tmp_path / "f.c").write_text("int f(void) { return 1; }\n")
+    assert "Linking C executable" in _ninja(tmp_path)
+
+
 def test_working_directory_with_spaces(tmp_path: Path) -> None:
     (tmp_path / "with space").mkdir()
     _configure_and_build(

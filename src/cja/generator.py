@@ -53,6 +53,7 @@ from .utils import (
     TargetInfo,
     default_archiver,
     ipo_flag,
+    is_cmake_absolute_path,
     is_truthy,
     is_verbatim_include,
     link_option_args,
@@ -2942,6 +2943,13 @@ def generate_ninja(
                             link_flags.append(lib_name)
                         else:
                             link_flags.append(_quote_if_spaced(lib_name))
+                            # Linked after what makes it and again when it
+                            # changes, if that's a command of this build, e.g.
+                            # one of an external project.
+                            if is_cmake_absolute_path(lib_name):
+                                node = _file_node(lib_name)
+                                if node in output_origins and node not in link_depends:
+                                    link_depends.append(node)
                     else:
                         link_flags.append(f"-l{lib_name}")
             if platform.system() != "Windows":
