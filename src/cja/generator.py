@@ -4919,6 +4919,16 @@ def configure(
         ctx.variables.setdefault("CMAKE_STATIC_LIBRARY_SUFFIX", ".a")
         ctx.variables.setdefault("CMAKE_SHARED_LIBRARY_SUFFIX", ".so")
         ctx.variables.setdefault("CMAKE_DL_LIBS", "dl")
+    # What targets are called, which is the same on all platforms but for the
+    # suffixes, e.g. for the files that an external project builds
+    for kind in ("STATIC_LIBRARY", "SHARED_LIBRARY", "SHARED_MODULE"):
+        ctx.variables.setdefault(f"CMAKE_{kind}_PREFIX", "lib")
+    ctx.variables.setdefault(
+        "CMAKE_SHARED_MODULE_SUFFIX", ".dll" if host_system == "Windows" else ".so"
+    )
+    ctx.variables.setdefault(
+        "CMAKE_EXECUTABLE_SUFFIX", ".exe" if host_system == "Windows" else ""
+    )
 
     # Set up compilers from variables if provided
     if "CMAKE_C_COMPILER" in ctx.variables:
