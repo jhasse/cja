@@ -442,3 +442,25 @@ list(APPEND OUTER c)
     assert ctx.variables["PARSED_joined"] == ""
     assert ctx.variables["OUTER_LENGTH"] == "0"
     assert ctx.variables["OUTER"] == "c"
+
+
+def test_list_transform_regex_selector() -> None:
+    """Only the elements that match are transformed."""
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    ctx.variables["L"] = "a;COMMAND;b;COMMAND"
+    commands = [
+        Command(
+            name="list",
+            args=["TRANSFORM", "L", "APPEND", ";x", "REGEX", "^COM"],
+            is_quoted=[False, False, False, True, False, False],
+            line=1,
+        ),
+        Command(
+            name="list",
+            args=["TRANSFORM", "L", "TOUPPER", "REGEX", "^[ab]$", "OUTPUT_VARIABLE", "U"],
+            line=2,
+        ),
+    ]
+    process_commands(commands, ctx, strict=True)
+    assert ctx.variables["L"] == "a;COMMAND;x;b;COMMAND;x"
+    assert ctx.variables["U"] == "A;COMMAND;x;B;COMMAND;x"

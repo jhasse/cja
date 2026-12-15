@@ -2670,16 +2670,26 @@ def handle_list(
             )
             transform_args = args[3:transform_args_end]
             num_action_args = {"PREPEND": 1, "APPEND": 1, "REPLACE": 2}
+            selected_regex: str | None = None
             if action in ("TOUPPER", "TOLOWER", "STRIP", *num_action_args):
-                # The AT, FOR and REGEX selectors aren't supported.
                 selector = transform_args[num_action_args.get(action, 0) :]
-                ctx.check_unsupported_args(cmd, selector[:1], strict)
+                if len(selector) == 2 and selector[0] == "REGEX":
+                    selected_regex = cmake_regex_to_python(selector[1])
+                else:
+                    # The AT and FOR selectors aren't supported.
+                    ctx.check_unsupported_args(cmd, selector[:1], strict)
             else:
                 ctx.check_unsupported_args(cmd, [action], strict)
 
             list_val = ctx.variable_value(list_name)
             if list_val:
-                items = expand_list(list_val)
+                all_items = expand_list(list_val)
+                selected = [
+                    i
+                    for i, item in enumerate(all_items)
+                    if selected_regex is None or re.search(selected_regex, item)
+                ]
+                items = [all_items[i] for i in selected]
                 if action == "TOUPPER":
                     items = [item.upper() for item in items]
                 elif action == "TOLOWER":
@@ -2708,7 +2718,9 @@ def handle_list(
                             for match in re.finditer(regex, item):
                                 store_regex_match(ctx.variables, match)
                         items = [re.sub(regex, transform_args[1], item) for item in items]
-                ctx.variables[out_var] = ";".join(items)
+                for i, item in zip(selected, items, strict=True):
+                    all_items[i] = item
+                ctx.variables[out_var] = ";".join(all_items)
 
     elif subcommand == "FILTER":
         # list(FILTER <list> <INCLUDE|EXCLUDE> REGEX <regex>)
