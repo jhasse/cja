@@ -141,3 +141,21 @@ def test_message_indent(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     assert captured.out == "  notice\n  multi\n  line\n  check\n  > check - done\n"
     assert "warning: warning" in captured.err
+
+
+def test_get_message_log_level(capsys: pytest.CaptureFixture[str]) -> None:
+    ctx = BuildContext(source_dir=Path("."), build_dir=Path("build"))
+    command = Command(name="cmake_language", args=["GET_MESSAGE_LOG_LEVEL", "LEVEL"], line=1)
+    process_commands([command], ctx, strict=True)
+    assert ctx.variables["LEVEL"] == "STATUS"
+    ctx.variables["CMAKE_MESSAGE_LOG_LEVEL"] = "verbose"
+    process_commands([command], ctx, strict=True)
+    assert ctx.variables["LEVEL"] == "VERBOSE"
+
+    with pytest.raises(SystemExit):
+        process_commands(
+            [Command(name="cmake_language", args=["GET_MESSAGE_LOG_LEVEL"], line=1)],
+            ctx,
+            strict=True,
+        )
+    assert "expects one argument" in capsys.readouterr().err

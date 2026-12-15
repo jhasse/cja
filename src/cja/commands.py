@@ -1765,19 +1765,28 @@ def handle_get_property(
         ctx.variables[var_name] = value
 
 
+# In order of verbosity
+_MESSAGE_LOG_LEVELS = (
+    "ERROR",
+    "WARNING",
+    "NOTICE",
+    "STATUS",
+    "VERBOSE",
+    "DEBUG",
+    "TRACE",
+)
+
+
+def _message_log_level(ctx: BuildContext) -> str:
+    """The most verbose level of message() that is shown."""
+    log_level = ctx.variables.get("CMAKE_MESSAGE_LOG_LEVEL", "").upper()
+    return log_level if log_level in _MESSAGE_LOG_LEVELS else "STATUS"
+
+
 def handle_message(ctx: BuildContext, cmd: Command, args: list[str]) -> None:
     """Handle message() command."""
     if args:
-        # In order of verbosity, like CMAKE_MESSAGE_LOG_LEVEL
-        log_levels = (
-            "ERROR",
-            "WARNING",
-            "NOTICE",
-            "STATUS",
-            "VERBOSE",
-            "DEBUG",
-            "TRACE",
-        )
+        log_levels = _MESSAGE_LOG_LEVELS
         modes = (
             "NOTICE",
             "STATUS",
@@ -1802,9 +1811,7 @@ def handle_message(ctx: BuildContext, cmd: Command, args: list[str]) -> None:
 
         message = "".join(message_parts)
 
-        log_level = ctx.variables.get("CMAKE_MESSAGE_LOG_LEVEL", "").upper()
-        if log_level not in log_levels:
-            log_level = "STATUS"
+        log_level = _message_log_level(ctx)
         message_level = mode or "NOTICE"
         # Checks are STATUS messages, and CHECK_PASS/CHECK_FAIL
         # complete the message of the latest CHECK_START.
@@ -3265,11 +3272,14 @@ _DEFER_INVALID_COMMANDS = frozenset(
 
 
 class _DeferError(Exception):
-    """A cmake_language(DEFER) call CMake rejects."""
+    """A cmake_language() call CMake rejects, e.g. one of cmake_language(DEFER)."""
 
 
 def handle_cmake_language(ctx: BuildContext, cmd: Command, strict: bool) -> None:
-    """Handle cmake_language(); DEFER is its only supported subcommand."""
+    """Handle cmake_language(DEFER) and cmake_language(GET_MESSAGE_LOG_LEVEL).
+
+    The configurator runs the code of cmake_language(EVAL) itself.
+    """
     # Like CMake, expand the arguments one at a time, so that the arguments of
     # a deferred call are expanded only when it runs.
     pending: list[str] = []
@@ -3288,6 +3298,12 @@ def handle_cmake_language(ctx: BuildContext, cmd: Command, strict: bool) -> None
         subcommand = take()
         if subcommand is None:
             raise _DeferError("called with incorrect number of arguments")
+        if subcommand == "GET_MESSAGE_LOG_LEVEL":
+            args = pending + ctx.expand_arguments(cmd, strict, next_raw)
+            if len(args) != 1:
+                raise _DeferError("GET_MESSAGE_LOG_LEVEL expects one argument")
+            ctx.variables[args[0]] = _message_log_level(ctx)
+            return
         if subcommand != "DEFER":
             ctx.check_unsupported_args(cmd, [subcommand], strict)
             return
