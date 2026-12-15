@@ -76,6 +76,19 @@ def test_command_mode(tmp_path: Path) -> None:
     assert complete("cja -E re", tmp_path) == ["remove_directory"]
 
 
+def test_cmake_options(tmp_path: Path) -> None:
+    copy_unignored_tree(EXAMPLES_DIR / "libmath", tmp_path)
+    (tmp_path / "cache.cmake").touch()
+    assert complete("cja -S b", tmp_path) == []
+    configure(tmp_path, "build")
+    assert complete("cja -S b", tmp_path) == ["build"]
+    assert complete("cja -C cache", tmp_path) == ["cache.cmake"]
+    assert complete("cja -G ", tmp_path) == ["Ninja"]
+    assert complete("cja --build b", tmp_path) == ["build"]
+    assert complete("cja --build build --t", tmp_path) == ["--target"]
+    assert "calculator" in "".join(complete("cja --build build --target ", tmp_path))
+
+
 def test_script_mode(tmp_path: Path) -> None:
     (tmp_path / "script.cmake").touch()
     (tmp_path / "data.txt").touch()

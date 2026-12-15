@@ -32,6 +32,12 @@ def test_parse_define_without_value() -> None:
     assert parse_define("ENABLE_FEATURE") == ("ENABLE_FEATURE", "ON")
 
 
+def test_parse_define_with_type() -> None:
+    """The type of a cache entry isn't a part of its name."""
+    assert parse_define("PREFIX:PATH=C:/a=b") == ("PREFIX", "C:/a=b")
+    assert parse_define("ENABLE_FEATURE:BOOL") == ("ENABLE_FEATURE", "ON")
+
+
 def test_parse_define_with_equals_in_value() -> None:
     """Test parsing -D with = in the value."""
     assert parse_define("FLAGS=-O2 -DFOO=1") == ("FLAGS", "-O2 -DFOO=1")
@@ -1028,6 +1034,145 @@ def _cja(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         cwd=cwd,
         check=False,
     )
+
+
+@pytest.fixture
+def custom_project(tmp_path: Path) -> Path:
+    """A project that writes VALUE into a file, with an empty directory next
+    to it for building."""
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(custom NONE)\n"
+        "add_custom_command(OUTPUT value.txt\n"
+        '  COMMAND ${CMAKE_COMMAND} -E echo "${VALUE}" > value.txt\n'
+        # Several commands, as Windows only then has a shell for the first one
+        "  COMMAND ${CMAKE_COMMAND} -E echo done)\n"
+        "add_custom_target(value ALL DEPENDS value.txt)\n"
+        "add_custom_target(other COMMAND ${CMAKE_COMMAND} -E echo other target)\n"
+    )
+    (tmp_path / "out").mkdir()
+    return source
+
+
+@pytest.mark.parametrize(
+    ("cwd", "args", "build_dir"),
+    [
+        # Other paths are relative to where cja is started, not to the source
+        (".", ["-S", "source", "-B", "out/build"], "out/build"),
+        (".", ["-S", "source", "-B", "source/build"], "source/build"),
+        # Without -B, that's also the build directory
+        ("out", ["-GNinja", "../source"], "out"),
+        ("source", ["-S", "."], "source/build"),
+        # In the source directory
+        ("source", ["-S", ".", "-B", "."], "source"),
+    ],
+)
+def test_source_and_build_directory(
+    custom_project: Path, cwd: str, args: list[str], build_dir: str
+) -> None:
+    """Configure like with cmake -S and -B, and build like cmake --build."""
+    root = custom_project.parent
+
+    result = _cja(root / cwd, "-DVALUE:STRING=first", *args)
+    assert result.returncode == 0, result.stderr
+    in_source = build_dir == "source"
+    assert (root / f"{build_dir}.ninja").is_file() != in_source
+
+    result = _cja(root, "--build", build_dir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / build_dir / "value.txt").read_text().strip() == "first"
+
+    # The manifest is still kept up to date
+    cmakelists = custom_project / "CMakeLists.txt"
+    cmakelists.write_text(cmakelists.read_text().replace('"${VALUE}"', "${VALUE}-second"))
+    assert _cja(root / build_dir, "--build", ".").returncode == 0
+    assert (root / build_dir / "value.txt").read_text().strip() == "first-second"
+
+    # The manifest in the build directory runs it in the source directory
+    result = subprocess.run(
+        ["ninja", "-C", build_dir], cwd=root, capture_output=True, text=True, check=False
+    )
+    assert "no work to do" in result.stdout
+
+
+def test_targets_of_build_directory(tmp_path: Path) -> None:
+    """ninja -C build has the targets that external projects usually build,
+    also when there's a directory called like one, e.g. what's installed."""
+    (tmp_path / "file.txt").write_text("first")
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(install NONE)\n"
+        "install(FILES file.txt DESTINATION share)\n"
+        "add_test(NAME greeting COMMAND ${CMAKE_COMMAND} -E echo tested)\n"
+    )
+    configure(tmp_path, "build", strict=True)
+
+    def ninja(target: str) -> str:
+        return subprocess.check_output(["ninja", "-C", "build", target], cwd=tmp_path, text=True)
+
+    installed = tmp_path / "build" / "install" / "share" / "file.txt"
+    for content in ("first", "second"):
+        (tmp_path / "file.txt").write_text(content)
+        ninja("install")
+        assert installed.read_text() == content
+    assert "tested" in ninja("test")
+
+
+def test_build_directory_options(custom_project: Path) -> None:
+    root = custom_project.parent
+    _cja(root, "-S", "source", "-B", "out/build", "-DVALUE=a")
+
+    result = _cja(root, "--build", "out/build", "--target", "other", "--config", "Debug")
+    assert "other target" in result.stdout
+    assert not (root / "out/build/value.txt").exists()
+
+    result = _cja(root, "--build", "out/build", "-j", "2", "--", "-d", "explain")
+    assert result.returncode == 0
+    assert "ninja explain" in result.stdout + result.stderr
+    assert (root / "out/build/value.txt").exists()
+
+    assert _cja(root, "--build", "out/build", "--target", "clean").returncode == 0
+    assert not (root / "out/build/value.txt").exists()
+
+    result = _cja(root, "--build", "source")
+    assert result.returncode == 1
+    assert "not configured with cja" in result.stderr
+
+
+def test_source_directory_errors(custom_project: Path) -> None:
+    root = custom_project.parent
+    result = _cja(root, "-S", "out", "-B", "build")
+    assert result.returncode == 1
+    assert "CMakeLists.txt not found" in result.stderr
+    assert _cja(root, "-S", "missing").returncode == 1
+    assert "invalid choice: 'Unix Makefiles'" in _cja(root, "-G", "Unix Makefiles").stderr
+    assert "not allowed with build" in _cja(root, "-S", "source", "build").stderr
+
+
+def test_initial_cache(custom_project: Path) -> None:
+    """Like in CMake, the script of -C only overrides a -D before it with
+    FORCE, and one after it overrides the script."""
+    root = custom_project.parent
+    (root / "cache.cmake").write_text(
+        'set(VALUE "script;${BEFORE}" CACHE STRING "")\n'
+        'set(FORCED script CACHE STRING "" FORCE)\n'
+        'set(KEPT script CACHE STRING "")\n'
+        'set(AFTER script CACHE STRING "")\n'
+        'set(UNUSED script CACHE STRING "")\n'
+    )
+    cmakelists = custom_project / "CMakeLists.txt"
+    cmakelists.write_text(
+        cmakelists.read_text()
+        + 'message(STATUS "${VALUE} ${FORCED} ${KEPT} ${AFTER} ${BEFORE}")\n'
+    )
+    args = ["-DBEFORE=b", "-DFORCED=b", "-DKEPT=b", "-C", "cache.cmake", "-DAFTER=a"]
+    result = _cja(root, *args, "-S", "source", "-B", "out/build")
+    assert result.returncode == 0, result.stderr
+    assert "script;b script b a b" in result.stdout
+    # Nothing about UNUSED
+    assert result.stderr == ""
 
 
 def test_cli_rm(tmp_path: Path) -> None:

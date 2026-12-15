@@ -1,5 +1,6 @@
 """Ninja build file generator."""
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -11,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import cast
@@ -4798,16 +4799,64 @@ def run_test_include(include_file: Path, build_dir: Path) -> int:
     return 0
 
 
-def _generate_delegate_ninja(build_dir_path: Path, build_dir: str) -> None:
+SOURCE_DIR_FILE = "CMakeFiles/cja.source_dir"
+
+
+def manifest_name(build_dir: str) -> str:
+    """The manifest of a build directory: the one next to it that's called like
+    it, or build.ninja if that's the source directory itself."""
+    return "build.ninja" if build_dir == "." else f"{build_dir}.ninja"
+
+
+def _generate_delegate_ninja(source_dir: Path, build_dir_path: Path, build_dir: str) -> None:
     """Write a small build.ninja into the build directory that delegates to
-    the real manifest in the source directory, so `ninja -C <build_dir>`
-    works even though the manifest itself lives one level up."""
+    the real manifest, so `ninja -C <build_dir>` works even though the manifest
+    itself is next to the build directory and runs in the source directory.
+
+    That's also recorded for `cja --build <build_dir>`.
+    """
+    # Without symbolic links, as ".." is relative to where they point to
+    source = os.path.realpath(source_dir)
+    with contextlib.suppress(ValueError):  # on another drive
+        source = os.path.relpath(source, os.path.realpath(build_dir_path))
+    source = to_posix_path(source)
+    source_dir_file = build_dir_path / SOURCE_DIR_FILE
+    source_dir_file.parent.mkdir(parents=True, exist_ok=True)
+    source_dir_file.write_text(source + "\n")
+    if source == ".":
+        return  # That's where the manifest is
+
+    def quote(part: str) -> str:
+        return _quote_ninja_cmd_part(part).replace("$", "$$")
+
+    cd = "cd /D" if platform.system() == "Windows" else "cd"
+    commands = [
+        f"{cd} {quote(source)}",
+        f"ninja -f {quote(manifest_name(build_dir))} $target",
+    ]
     with open(build_dir_path / "build.ninja", "w") as f:
         n = Writer(f)
-        n.rule("delegate", f"cd .. && ninja -f {build_dir}.ninja", pool="console")
+        n.rule("delegate", _join_command_lines(commands), pool="console")
         n.newline()
-        n.build("all", "delegate")
+        # Never made, so that the targets are always run, also if there's a file
+        # called like them: install/ is the default CMAKE_INSTALL_PREFIX
+        always = "CMakeFiles/cja.always"
+        n.build(always, "phony")
+        n.build("all", "delegate", always)
+        # What external projects usually build besides the default target
+        for target in ("install", "test"):
+            n.build(target, "delegate", always, variables={"target": target})
         n.default("all")
+
+
+def build_source_dir(build_dir: Path) -> Path | None:
+    """The source directory that a build directory was configured for, which
+    its manifest has to run in, or None if cja didn't configure it."""
+    try:
+        source = (build_dir / SOURCE_DIR_FILE).read_text().strip()
+    except OSError:
+        return None
+    return Path(os.path.realpath(os.path.join(os.path.realpath(build_dir), source)))
 
 
 def configure(
@@ -4818,17 +4867,21 @@ def configure(
     strict: bool = False,
     regenerate_during_build: bool = False,
     quiet: bool = False,
+    initial_cache: Collection[str] = (),
 ) -> BuildContext:
     """Configure a CMake project and generate build.ninja.
 
     Args:
         source_dir: Path to source directory containing CMakeLists.txt
-        build_dir: Relative path for build directory (e.g., "build")
+        build_dir: Relative path for build directory (e.g., "build"), or an
+            absolute one if it isn't in the source directory
         variables: Optional dict of variables to set (e.g., from -D flags)
         trace: If True, print each command as it's processed
         strict: If True, error on unsupported commands instead of ignoring them
         regenerate_during_build: If True, we were triggered during build
         quiet: If True, suppress warnings and status output
+        initial_cache: Names of the variables that come from a script (-C), so
+            it's fine if the project doesn't use them
     """
     source_dir = source_dir.resolve()
     cmake_file = source_dir / "CMakeLists.txt"
@@ -4973,10 +5026,10 @@ def configure(
         raise SystemExit(1)
 
     # Generate ninja manifest in source directory (named after build dir)
-    output_path = source_dir / f"{build_dir}.ninja"
+    output_path = source_dir / manifest_name(build_dir)
     manifest_existed = output_path.exists()
     generate_ninja(ctx, output_path, build_dir, strict=strict)
-    _generate_delegate_ninja(ctx.build_dir, build_dir)
+    _generate_delegate_ninja(source_dir, ctx.build_dir, build_dir)
 
     # Generate compilation database
     try:
@@ -4997,7 +5050,7 @@ def configure(
             "-t",
             "restat",
             f"--builddir={build_dir}",
-            f"{build_dir}.ninja",
+            manifest_name(build_dir),
         ]
         try:
             subprocess.check_output(restat_cmd, stderr=subprocess.STDOUT)
@@ -5009,7 +5062,9 @@ def configure(
 
     if not quiet and ctx.cli_variables:
         unused = sorted(
-            name for name in ctx.cli_variables if name not in ctx.variables._tracker
+            name
+            for name in ctx.cli_variables
+            if name not in ctx.variables._tracker and name not in initial_cache
         )
         if unused:
             warning_label = colored("warning:", "magenta", attrs=["bold"])
@@ -5021,5 +5076,6 @@ def configure(
                 print(f"    {name}", file=sys.stderr)
 
     if not quiet:
-        print(f"{colored('Configured', 'green', attrs=['bold'])} {build_dir}.ninja")
+        label = colored("Configured", "green", attrs=["bold"])
+        print(f"{label} {manifest_name(build_dir)}")
     return ctx

@@ -1,6 +1,7 @@
 """Command-line interface for cja."""
 
 import argparse
+import contextlib
 import importlib.metadata
 import io
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from termcolor import colored
@@ -20,9 +22,16 @@ from . import __version__
 from .depfile import transform_depfile
 from .format import decode, find_style, format_source, source_command_specs
 from .format_specs import CmdSpec
-from .generator import configure, run_script, run_test_include, verify_globs
+from .generator import (
+    build_source_dir,
+    configure,
+    manifest_name,
+    run_script,
+    run_test_include,
+    verify_globs,
+)
 from .project import project_command_specs, project_root
-from .utils import extract_archive
+from .utils import extract_archive, to_posix_path
 
 
 def _get_version() -> str:
@@ -33,18 +42,26 @@ def _get_version() -> str:
         return __version__
 
 
+@dataclass
+class InitialCache:
+    """The script of a -C argument, which comes in between the -D ones."""
+
+    script: str
+
+
 def parse_define(value: str) -> tuple[str, str]:
     """Parse a -D argument into (name, value) tuple."""
-    if "=" in value:
-        name, val = value.split("=", 1)
-        return (name, val)
-    else:
-        # -DFOO without value means FOO=ON
-        return (value, "ON")
+    # -DFOO without value means FOO=ON
+    name, equals, val = value.partition("=")
+    # The type of -DFOO:BOOL=ON doesn't matter
+    return (name.partition(":")[0], val if equals else "ON")
 
 
-def _build_dir_and_variables(args: argparse.Namespace) -> tuple[str, dict[str, str]]:
-    """Return the build directory and variables from -B, -D and --release."""
+def _build_dir_and_variables(
+    args: argparse.Namespace,
+) -> tuple[str, dict[str, str], set[str]]:
+    """Return the build directory and variables from -B, -D, -C and --release,
+    and which of the variables only come from -C."""
     if args.release:
         build_dir = "build-release"
         variables: dict[str, str] = {"CMAKE_BUILD_TYPE": "Release"}
@@ -54,10 +71,47 @@ def _build_dir_and_variables(args: argparse.Namespace) -> tuple[str, dict[str, s
     # -B and -D win over --release
     if args.build_dir is not None:
         build_dir = args.build_dir
+    initial_cache: set[str] = set()
     for define in args.defines:
-        name, value = parse_define(define)
-        variables[name] = value
-    return build_dir, variables
+        if isinstance(define, InitialCache):
+            # Like in CMake, it sees the variables before it, which it only
+            # overrides with FORCE.
+            cache = run_script(Path(define.script), variables=variables).cache_values
+            initial_cache |= cache.keys() - variables.keys()
+            variables = dict(cache)
+        else:
+            name, value = parse_define(define)
+            variables[name] = value
+            initial_cache.discard(name)
+    return build_dir, variables, initial_cache
+
+
+def _absolute_build_dir(build_dir: str) -> Path:
+    """A build directory like the one in its manifest, which is next to it, so
+    if it's a symbolic link itself, that isn't followed."""
+    parent, name = os.path.split(os.path.abspath(build_dir))
+    return Path(os.path.realpath(parent)) / name
+
+
+def _enter_source_dir(args: argparse.Namespace) -> None:
+    """Change to the source directory of -S, where cja runs.
+
+    Like in CMake, the other paths on the command line are relative to where
+    it was started, which is also the build directory if there's no -B.
+    """
+    source_dir = os.path.realpath(args.source_dir)
+    build_dir = args.build_dir
+    if build_dir is None and source_dir != os.path.realpath("."):
+        build_dir = "."
+    if build_dir is not None:
+        path = _absolute_build_dir(build_dir)
+        with contextlib.suppress(ValueError):
+            path = path.relative_to(source_dir)
+        args.build_dir = to_posix_path(path)
+    for define in args.defines:
+        if isinstance(define, InitialCache):
+            define.script = os.path.abspath(define.script)
+    os.chdir(source_dir)
 
 
 def _configure_for_subcommand(args: argparse.Namespace) -> tuple[str, int]:
@@ -66,8 +120,8 @@ def _configure_for_subcommand(args: argparse.Namespace) -> tuple[str, int]:
     Only configures when the ninja file is missing (from then on ninja
     regenerates it itself) or when -D asks for different variables.
     """
-    build_dir, variables = _build_dir_and_variables(args)
-    ninja_file = Path(f"{build_dir}.ninja")
+    build_dir, variables, initial_cache = _build_dir_and_variables(args)
+    ninja_file = Path(manifest_name(build_dir))
     cja_json_path = Path(build_dir) / "cja.json"
     configured = ninja_file.exists() and (
         args.command != "run" or cja_json_path.exists()
@@ -75,7 +129,12 @@ def _configure_for_subcommand(args: argparse.Namespace) -> tuple[str, int]:
     if configured and not args.defines:
         return build_dir, 0
     try:
-        configure(Path("."), build_dir, variables=variables if variables else None)
+        configure(
+            Path("."),
+            build_dir,
+            variables=variables if variables else None,
+            initial_cache=initial_cache,
+        )
     except FileNotFoundError as e:
         error_label = colored("error:", "red", attrs=["bold"])
         print(f"{error_label} {e}", file=sys.stderr)
@@ -105,9 +164,11 @@ def _configure_for_subcommand(args: argparse.Namespace) -> tuple[str, int]:
 def cmd_configure(args: argparse.Namespace) -> int:
     """Run the configure command."""
     source_dir = Path(".")
-    build_dir, variables = _build_dir_and_variables(args)
 
     try:
+        if args.source_dir is not None:
+            _enter_source_dir(args)
+        build_dir, variables, initial_cache = _build_dir_and_variables(args)
         configure(
             source_dir,
             build_dir,
@@ -116,6 +177,7 @@ def cmd_configure(args: argparse.Namespace) -> int:
             strict=args.strict,
             regenerate_during_build=args.regenerate_during_build,
             quiet=args.quiet or args.regenerate_during_build,
+            initial_cache=initial_cache,
         )
         return 0
     except FileNotFoundError as e:
@@ -149,6 +211,57 @@ def cmd_build(args: argparse.Namespace) -> int:
     return _run_ninja(args, target=None)
 
 
+def cmd_build_directory(argv: list[str]) -> int:
+    """Build a configured build directory, like cmake --build <dir>."""
+    native_args: list[str] = []
+    if "--" in argv:
+        index = argv.index("--")
+        argv, native_args = argv[:index], argv[index + 1 :]
+    parser = argparse.ArgumentParser(prog="cja --build", allow_abbrev=False)
+    parser.add_argument("build_dir", metavar="DIR", help="Build directory")
+    parser.add_argument(
+        "-t", "--target", nargs="+", action="extend", default=[], help="What to build"
+    )
+    parser.add_argument(
+        "-j", "--parallel", nargs="?", metavar="JOBS", help="Number of parallel jobs"
+    )
+    parser.add_argument(
+        "--clean-first", action="store_true", help="Remove what was built before"
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show all commands")
+    # There's only the one that was configured
+    parser.add_argument("--config", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    build_dir = _absolute_build_dir(args.build_dir)
+    source_dir = build_source_dir(build_dir)
+    if source_dir is None:
+        error_label = colored("error:", "red", attrs=["bold"])
+        print(f"{error_label} not configured with cja: {build_dir}", file=sys.stderr)
+        return 1
+    # Like when configuring, so that the manifest has the same name as in
+    # itself and ninja keeps it up to date
+    with contextlib.suppress(ValueError):
+        build_dir = build_dir.relative_to(source_dir)
+    ninja = ["ninja", "-f", manifest_name(to_posix_path(build_dir))]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if args.clean_first or "clean" in args.target:
+        result = subprocess.run([*ninja, "-t", "clean"], cwd=source_dir, check=False)
+        targets = [target for target in args.target if target != "clean"]
+        if result.returncode != 0 or (args.target and not targets):
+            return result.returncode
+    else:
+        targets = args.target
+    if args.parallel:
+        ninja += ["-j", args.parallel]
+    if args.verbose:
+        ninja.append("-v")
+    return subprocess.run(
+        [*ninja, *native_args, *targets], cwd=source_dir, check=False
+    ).returncode
+
+
 def cmd_test(args: argparse.Namespace) -> int:
     """Run the test command (configure if needed + ninja test)."""
     return _run_ninja(args, target="test-parallel" if args.parallel else "test")
@@ -160,7 +273,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if status != 0:
         return status
 
-    ninja_file = Path(f"{build_dir}.ninja")
+    ninja_file = Path(manifest_name(build_dir))
     cja_json_path = Path(build_dir) / "cja.json"
 
     if not cja_json_path.exists():
@@ -659,7 +772,7 @@ def _run_ninja(args: argparse.Namespace, target: str | None) -> int:
     if status != 0:
         return status
 
-    ninja_file = Path(f"{build_dir}.ninja")
+    ninja_file = Path(manifest_name(build_dir))
 
     # Run ninja
     ninja_cmd = ["ninja", "-f", str(ninja_file)]
@@ -671,6 +784,17 @@ def _run_ninja(args: argparse.Namespace, target: str | None) -> int:
     sys.stderr.flush()
     result = subprocess.run(ninja_cmd, check=False)
     return result.returncode
+
+
+def _with_source_option(argv: list[str], subcommands: set[str]) -> list[str]:
+    """Turn the source directory of "cmake [<options>] <source-dir>" into -S."""
+    index = 0
+    while index < len(argv) and argv[index].startswith("-"):
+        # These have their value in the next argument, if it isn't attached
+        index += 2 if argv[index] in ("-B", "--build-dir", "-C", "-D", "-G", "-S") else 1
+    if index < len(argv) and argv[index] not in subcommands and os.path.isdir(argv[index]):
+        return [*argv[:index], "-S", *argv[index:]]
+    return argv
 
 
 def main() -> int:
@@ -708,6 +832,30 @@ def main() -> int:
         default=[],
         metavar="VAR=VALUE",
         help="Set a CMake variable (can be used multiple times)",
+    )
+
+    parser.add_argument(
+        "-C",
+        dest="defines",
+        action="append",
+        type=InitialCache,
+        metavar="SCRIPT",
+        help="Set the cache variables of a CMake script",
+    )
+
+    parser.add_argument(
+        "-S",
+        dest="source_dir",
+        metavar="DIR",
+        help="Source directory (default: the current one). The build directory is the "
+        "current one then, unless there's a -B",
+    )
+
+    parser.add_argument(
+        "-G",
+        dest="generator",
+        choices=["Ninja"],
+        help="For compatibility with CMake, cja always uses Ninja",
     )
 
     parser.add_argument(
@@ -767,6 +915,14 @@ def main() -> int:
         nargs=2,
         metavar=("SCRIPT", "BUILD_DIR"),
         help=argparse.SUPPRESS,
+    )
+
+    # It's handled before argparse, too: what follows are options of its own.
+    parser.add_argument(
+        "--build",
+        dest="_build",
+        metavar="DIR [ARG...]",
+        help="Build a build directory, like cmake --build (see cja --build --help)",
     )
 
     parser.add_argument(
@@ -882,6 +1038,11 @@ def main() -> int:
     # that the arguments after it are neither parsed as subcommands nor as
     # options: like in CMake, they're all for the command or the script.
     argv = sys.argv[1:]
+    if argv and argv[0] == "--build":
+        try:
+            return cmd_build_directory(argv[1:])
+        except KeyboardInterrupt:
+            return 130
     command_mode_args: list[str] | None = None
     script_path: str | None = None
     script_args: list[str] = []
@@ -898,7 +1059,12 @@ def main() -> int:
         script_args = argv[mode_idx + 2 :]
         argv = argv[:mode_idx]
 
+    if command_mode_args is None and script_path is None:
+        argv = _with_source_option(argv, set(subparsers.choices))
+
     args, ninja_args = parser.parse_known_args(argv)
+    if args.command and args.source_dir is not None:
+        parser.error(f"argument -S: not allowed with {args.command}")
     args.defines += getattr(args, "subcommand_defines", [])
     if hasattr(args, "command") and args.command in ("build", "test", "run"):
         args.ninja_args = ninja_args

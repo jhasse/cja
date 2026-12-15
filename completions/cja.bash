@@ -55,6 +55,21 @@ _comp_cmd_cja()
                 fi
                 return
                 ;;
+            --build)
+                # --build DIR, and what to build there
+                if ((i == 1)); then
+                    if ((cword == 2)); then
+                        _filedir -d
+                    elif [[ $prev == @(-t|--target) ]]; then
+                        COMPREPLY=($(compgen -W "$(_comp_cmd_cja__targets \
+                            "${words[2]%/}.ninja")" -- "$cur"))
+                    elif [[ $cur == -* ]]; then
+                        COMPREPLY=($(compgen -W "--help --target --parallel
+                            --clean-first --verbose" -- "$cur"))
+                    fi
+                    return
+                fi
+                ;;
             -B | --build-dir)
                 build_dir=${words[i + 1]}
                 ((i++))
@@ -62,7 +77,7 @@ _comp_cmd_cja()
             --build-dir=*)
                 build_dir=${words[i]#*=}
                 ;;
-            -D | --assume-filename | --lines | -j | -l)
+            -C | -D | -G | -S | --assume-filename | --lines | -j | -l)
                 ((i++))
                 ;;
             --release)
@@ -79,8 +94,16 @@ _comp_cmd_cja()
             COMPREPLY=($(compgen -W "$(_comp_cmd_cja__build_dirs)" -- "$cur"))
             return
             ;;
-        --assume-filename)
+        -C | --assume-filename)
             _filedir
+            return
+            ;;
+        -S)
+            _filedir -d
+            return
+            ;;
+        -G)
+            COMPREPLY=($(compgen -W "Ninja" -- "$cur"))
             return
             ;;
         -D | --lines | -j | -l)
@@ -94,8 +117,8 @@ _comp_cmd_cja()
         local opts
         case $subcommand in
             "")
-                opts="--help --version -B --build-dir -D --trace --strict --quiet
-                    --release -E -P"
+                opts="--help --version -B --build-dir -C -D -G -S --build --trace
+                    --strict --quiet --release -E -P"
                 ;;
             build)
                 # -j, -k, -l, -n and -v are passed on to ninja

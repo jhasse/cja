@@ -48,7 +48,7 @@ uv tool install cja
 Limitations to keep cja simple:
 
 * Only generates Ninja build files.
-* Out-of-tree builds aren't allowed.
+* Out-of-tree builds aren't allowed, except when [configuring like CMake](#-s-and---build).
 * Only supports Linux, macOS, and Windows.
 * Only supports clang with a GNU-like command line on Windows.
 
@@ -74,6 +74,18 @@ ninja -f build-release.ninja
 `cja build`, `cja run` and `cja test` accept `-B` and `-D` like `cja` itself, e.g.
 `cja build -Bout -DFOO=1`. `-B` takes precedence over `build-release` from `--release`. Passing `-D`
 reconfigures an existing build directory; without it, the existing configuration is kept.
+
+### `-S` and `--build`
+
+Scripts written for CMake can call cja with the same arguments:
+
+```sh
+cja -S foo -B bar -G Ninja -C initial-cache.cmake -DCMAKE_INSTALL_PREFIX:PATH=/opt/foo
+cja --build bar --target install
+```
+
+The Ninja file is `bar.ninja`, next to the build directory. Paths are only relative if the build directory is inside the
+source directory. Instead of running `ctest` or `cmake --install`, build the targets `test` and `install`.
 
 ## Run Subcommand
 
