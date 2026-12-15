@@ -937,3 +937,69 @@ def test_file_relative_path_errors(
     # Without --strict, it's a warning and the variable stays unset.
     assert _relative_path(tmp_path, *args) is None
     assert f"file RELATIVE_PATH {message}" in capsys.readouterr().err
+
+
+def _file(tmp_path: Path, *args: str) -> BuildContext:
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    process_commands([Command(name="file", args=list(args), line=1)], ctx, strict=True)
+    return ctx
+
+
+def test_file_read_part(tmp_path: Path) -> None:
+    (tmp_path / "in.txt").write_bytes(b"0123456789")
+    assert _file(tmp_path, "READ", "in.txt", "v", "OFFSET", "7").variables["v"] == "789"
+    assert _file(tmp_path, "READ", "in.txt", "v", "LIMIT", "2").variables["v"] == "01"
+    ctx = _file(tmp_path, "READ", "in.txt", "v", "OFFSET", "3", "LIMIT", "2")
+    assert ctx.variables["v"] == "34"
+    with pytest.raises(SystemExit):
+        _file(tmp_path, "READ", "in.txt", "v", "OFFSET", "x")
+
+
+def test_file_size_and_hash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "in.txt").write_bytes(b"abc")
+    assert _file(tmp_path, "SIZE", "in.txt", "v").variables["v"] == "3"
+    md5 = "900150983cd24fb0d6963f7d28e17f72"
+    assert _file(tmp_path, "MD5", "in.txt", "v").variables["v"] == md5
+    for subcommand in ("SIZE", "SHA256"):
+        with pytest.raises(SystemExit):
+            _file(tmp_path, subcommand, "missing", "v")
+        assert "missing" in capsys.readouterr().err
+
+
+def test_file_rename(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "a.txt").write_text("a")
+    _file(tmp_path, "RENAME", "dir", "renamed")
+    (tmp_path / "b.txt").write_text("b")
+    ctx = _file(tmp_path, "RENAME", "b.txt", "renamed/a.txt", "RESULT", "result")
+    assert ctx.variables["result"] == "0"
+    assert (tmp_path / "renamed" / "a.txt").read_text() == "b"
+
+    ctx = _file(tmp_path, "RENAME", "missing", "x", "RESULT", "result")
+    assert ctx.variables["result"] not in ("", "0")
+    with pytest.raises(SystemExit):
+        _file(tmp_path, "RENAME", "missing", "x")
+    assert "file(RENAME) failed to rename" in capsys.readouterr().err
+
+
+def test_file_configure(tmp_path: Path) -> None:
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.variables["NAME"] = "value"
+    output = tmp_path / "build" / "out.txt"
+
+    def configure_content(*options: str) -> None:
+        args = ["CONFIGURE", "OUTPUT", "out.txt", "CONTENT", "@NAME@ ${NAME}", *options]
+        command = Command(name="file", args=args, line=1, is_bracket=[False] * 4 + [True])
+        process_commands([command], ctx, strict=True)
+
+    configure_content()
+    assert output.read_text() == "value value"
+    configure_content("@ONLY")
+    assert output.read_text() == "value ${NAME}"
+
+    # Not written again if it's the same
+    os.utime(output, (1, 1))
+    configure_content("@ONLY")
+    assert output.stat().st_mtime == 1

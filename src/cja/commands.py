@@ -4285,14 +4285,116 @@ def handle_file(
             if not Path(filename).is_absolute():
                 filename = str(ctx.current_source_dir / filename)
             var_name = args[2]
+            limits = {"OFFSET": 0, "LIMIT": -1}
+            for option in limits:
+                if option in args[3:-1]:
+                    number = args[args.index(option, 3) + 1]
+                    if not number.isdigit():
+                        ctx.print_error(
+                            f"file(READ) {option} is not a number: {number}", cmd.line
+                        )
+                        sys.exit(1)
+                    limits[option] = int(number)
             ctx.check_unsupported_args(
-                cmd, [arg for arg in args[3:] if arg in ("OFFSET", "LIMIT", "HEX")], strict
+                cmd, [arg for arg in args[3:] if arg == "HEX"], strict
             )
-            if Path(filename).exists():
+            if not Path(filename).exists():
+                ctx.variables[var_name] = ""
+            elif limits == {"OFFSET": 0, "LIMIT": -1}:
                 with open(filename, "r") as f:
                     ctx.variables[var_name] = f.read()
             else:
-                ctx.variables[var_name] = ""
+                with open(filename, "rb") as f:
+                    f.seek(limits["OFFSET"])
+                    data = f.read(limits["LIMIT"])
+                # They may cut a character in half
+                ctx.variables[var_name] = data.decode(errors="replace")
+
+    elif subcommand == "SIZE":
+        # file(SIZE <filename> <variable>)
+        if len(args) >= 3:
+            path = ctx.current_source_dir / args[1]
+            try:
+                ctx.variables[args[2]] = str(path.stat().st_size)
+            except OSError:
+                ctx.print_error(
+                    f"file(SIZE) requested of path that is not readable: {path}", cmd.line
+                )
+                sys.exit(1)
+
+    elif subcommand in _STRING_HASHES:
+        # file(<HASH> <filename> <variable>)
+        if len(args) >= 3:
+            path = ctx.current_source_dir / args[1]
+            try:
+                ctx.variables[args[2]] = _file_hash(path, _STRING_HASHES[subcommand])
+            except OSError as e:
+                ctx.print_error(
+                    f"file({subcommand}) failed to read: {path}: {e.strerror}", cmd.line
+                )
+                sys.exit(1)
+
+    elif subcommand == "RENAME":
+        # file(RENAME <oldname> <newname> [RESULT <result>] [NO_REPLACE])
+        if len(args) >= 3:
+            ctx.check_unsupported_args(
+                cmd, [arg for arg in args[3:] if arg == "NO_REPLACE"], strict
+            )
+            old_path = ctx.current_source_dir / args[1]
+            new_path = ctx.current_source_dir / args[2]
+            result_var = (
+                args[args.index("RESULT", 3) + 1] if "RESULT" in args[3:-1] else None
+            )
+            rename_error = ""
+            try:
+                os.replace(old_path, new_path)
+            except OSError as e:
+                rename_error = e.strerror or str(e)
+            if result_var is not None:
+                ctx.variables[result_var] = rename_error or "0"
+            elif rename_error:
+                ctx.print_error(
+                    f"file(RENAME) failed to rename\n  {old_path}\nto\n  {new_path}\n"
+                    f"because: {rename_error}",
+                    cmd.line,
+                )
+                sys.exit(1)
+
+    elif subcommand == "CONFIGURE":
+        # file(CONFIGURE OUTPUT <output> CONTENT <content> [ESCAPE_QUOTES]
+        #   [@ONLY] [NEWLINE_STYLE ...])
+        configure_values: dict[str, str] = {}
+        configure_flags: list[str] = []
+        i = 1
+        while i < len(args):
+            if args[i] in ("OUTPUT", "CONTENT", "NEWLINE_STYLE") and i + 1 < len(args):
+                configure_values[args[i]] = args[i + 1]
+                i += 2
+            else:
+                configure_flags.append(args[i])
+                i += 1
+        ctx.check_unsupported_args(
+            cmd, [name for name in configure_values if name == "NEWLINE_STYLE"], strict
+        )
+        if "OUTPUT" not in configure_values or "CONTENT" not in configure_values:
+            if strict:
+                ctx.print_error("file(CONFIGURE) requires OUTPUT and CONTENT", cmd.line)
+                sys.exit(1)
+            return
+        binary_dir = Path(
+            ctx.variables.get("CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir))
+        )
+        write_if_changed(
+            binary_dir / configure_values["OUTPUT"],
+            configure_string(
+                ctx,
+                configure_values["CONTENT"],
+                "@ONLY" in configure_flags,
+                "ESCAPE_QUOTES" in configure_flags,
+                strict,
+                cmd.line,
+            ),
+        )
 
     elif subcommand == "STRINGS":
         # file(STRINGS <file> <variable> [LENGTH_MAXIMUM <max-len>]
