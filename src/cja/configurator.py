@@ -551,6 +551,38 @@ def _add_custom_command_target(
             acc_target_obj.pre_link_byproducts.extend(acc_byproducts)
 
 
+def _append_custom_command(
+    ctx: BuildContext,
+    cmd: Command,
+    outputs: list[str],
+    commands: list[list[str]],
+    depends: list[str],
+    strict: bool,
+) -> None:
+    """Handle add_custom_command(OUTPUT ... APPEND).
+
+    Like in CMake, only the COMMANDs and DEPENDS are added, to the command that
+    has the first one of the outputs.
+    """
+    if not outputs:
+        return
+    for custom_command in ctx.custom_commands:
+        if outputs[0] in custom_command.outputs:
+            custom_command.commands.extend(commands)
+            custom_command.depends.extend(
+                d for d in depends if d not in custom_command.depends
+            )
+            return
+    message = (
+        f'add_custom_command given APPEND option with output "{outputs[0]}" '
+        "which is not already a custom command output."
+    )
+    if strict:
+        ctx.print_error(message, cmd.line)
+        sys.exit(1)
+    ctx.print_warning(message, cmd.line)
+
+
 # The keywords of try_compile()'s signatures.
 _TRY_COMPILE_KEYWORDS = frozenset(
     {
@@ -2831,6 +2863,7 @@ int main() {{
                     verbatim = False
                     uses_terminal = False
                     expand_lists = False
+                    append = False
                     # IMPLICIT_DEPENDS takes pairs of a language and a file
                     implicit_depends_file = False
                     cc_unsupported: list[str] = []
@@ -2860,7 +2893,10 @@ int main() {{
                         elif arg == "COMMAND_EXPAND_LISTS":
                             expand_lists = True
                             current_section = None
-                        elif arg in ("APPEND", "DEPENDS_EXPLICIT_ONLY", "CODEGEN"):
+                        elif arg == "APPEND":
+                            append = True
+                            current_section = None
+                        elif arg in ("DEPENDS_EXPLICIT_ONLY", "CODEGEN"):
                             cc_unsupported.append(arg)
                             current_section = None
                         elif arg == "ARGS":
@@ -2917,7 +2953,11 @@ int main() {{
                     if expand_lists and any(";" in a for c in command_list for a in c):
                         cc_unsupported.append("COMMAND_EXPAND_LISTS")
                     ctx.check_unsupported_args(cmd, cc_unsupported, strict)
-                    if outputs and command_list:
+                    if append:
+                        _append_custom_command(
+                            ctx, cmd, outputs, command_list, depends, strict
+                        )
+                    elif outputs and command_list:
                         ctx.custom_commands.append(
                             CustomCommand(
                                 outputs=outputs,

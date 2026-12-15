@@ -1,8 +1,10 @@
 """Tests for add_custom_command support."""
 
+import os
 import platform
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1461,6 +1463,32 @@ def _ninja(source_dir: Path) -> str:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
+
+
+def test_add_custom_command_append(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """APPEND adds commands and dependencies to an earlier command."""
+    (tmp_path / "in.txt").touch()
+    cmake = """\
+add_custom_command(OUTPUT out.txt other.txt
+  COMMAND ${CMAKE_COMMAND} -E touch out.txt other.txt)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/out.txt APPEND
+  COMMAND ${CMAKE_COMMAND} -E echo appended
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/in.txt)
+add_custom_target(all_files ALL DEPENDS out.txt)
+"""
+    assert "\nappended\n" in _configure_and_build(tmp_path, cmake)
+    assert "no work to do" in _ninja(tmp_path)
+    newer = time.time() + 10
+    os.utime(tmp_path / "in.txt", (newer, newer))
+    assert "\nappended\n" in _ninja(tmp_path)
+
+    with pytest.raises(SystemExit):
+        _configure_and_build(
+            tmp_path, "add_custom_command(OUTPUT new.txt APPEND DEPENDS in.txt)\n"
+        )
+    assert "not already a custom command output" in capsys.readouterr().err
 
 
 def test_working_directory_with_spaces(tmp_path: Path) -> None:

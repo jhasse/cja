@@ -18,8 +18,8 @@ def configure(tmp_path: Path, source: str, strict: bool = False) -> BuildContext
     ("source", "unsupported"),
     [
         (
-            "add_custom_command(OUTPUT out.txt APPEND DEPENDS in.txt)",
-            "add_custom_command(): APPEND",
+            "add_custom_command(OUTPUT out.txt COMMAND tool CODEGEN)",
+            "add_custom_command(): CODEGEN",
         ),
         (
             'add_custom_command(OUTPUT o COMMAND echo "a;b" COMMAND_EXPAND_LISTS)',
