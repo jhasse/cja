@@ -2560,12 +2560,21 @@ def generate_ninja(
                     cmd_parts.insert(0, cd_cmd)
             cmd_str = _join_command_lines(cmd_parts)
 
+            edge_variables: dict[str, str | list[str] | None] = {
+                "cmd": cmd_str,
+                **depfile_variables,
+            }
+            comment = " ".join(_expand_genex(custom_cmd.comment).split())
+            if comment:
+                # Like CMake, show it instead of the commands
+                edge_variables["description"] = f"\x1b[34m{escape(comment)}\x1b[0m"
+
             n.build(
                 outputs,
                 "custom_command",
                 depends,
                 order_only=[node for node in used_targets if node not in depends] or None,
-                variables={"cmd": cmd_str, **depfile_variables},
+                variables=edge_variables,
                 implicit_outputs=byproducts or None,
                 pool="console" if custom_cmd.uses_terminal else None,
             )

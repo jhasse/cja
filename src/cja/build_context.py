@@ -141,6 +141,8 @@ class CustomCommand:
     # The directory the command was added in (its CMAKE_CURRENT_BINARY_DIR),
     # which a relative depfile and the relative paths in it are about
     binary_dir: str = ""
+    # What ninja prints while the commands run, instead of the commands
+    comment: str = ""
 
 
 @dataclass

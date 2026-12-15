@@ -2864,6 +2864,7 @@ int main() {{
                     uses_terminal = False
                     expand_lists = False
                     append = False
+                    comment = ""
                     # IMPLICIT_DEPENDS takes pairs of a language and a file
                     implicit_depends_file = False
                     cc_unsupported: list[str] = []
@@ -2908,7 +2909,8 @@ int main() {{
                             "JOB_SERVER_AWARE",
                             "BYPRODUCTS",
                         ):
-                            current_section = arg  # values for these are ignored
+                            # The values of the JOB_* ones are ignored
+                            current_section = arg
                         else:
                             if not arg:
                                 arg_idx += 1
@@ -2948,6 +2950,8 @@ int main() {{
                                 working_directory = arg
                             elif section == "DEPFILE":
                                 depfile = arg
+                            elif section == "COMMENT":
+                                comment = arg
                         arg_idx += 1
 
                     if expand_lists and any(";" in a for c in command_list for a in c):
@@ -2977,6 +2981,7 @@ int main() {{
                                     "CMAKE_CURRENT_BINARY_DIR",
                                     to_posix_path(ctx.build_dir),
                                 ),
+                                comment=comment,
                             )
                         )
 

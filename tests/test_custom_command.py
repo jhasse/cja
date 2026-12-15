@@ -676,7 +676,7 @@ add_custom_command(TARGET myapp POST_BUILD
 
 
 def test_add_custom_command_comment_not_in_depends(tmp_path: Path) -> None:
-    """COMMENT keyword and its value must not appear as dependencies."""
+    """COMMENT isn't a dependency: it's what ninja shows for the command."""
     from cja.generator import configure
 
     source_dir = tmp_path
@@ -700,8 +700,8 @@ add_custom_command(
     ninja_content = (source_dir / "build.ninja").read_text()
 
     assert "COMMENT" not in ninja_content
-    assert "Generating" not in ninja_content
-    assert "input.txt" in ninja_content
+    assert "build $builddir/out.txt: custom_command input.txt\n" in ninja_content
+    assert re.search(r"^  description = .*Generating out\.txt", ninja_content, re.MULTILINE)
 
 
 def test_add_custom_command_command_named_like_a_library(tmp_path: Path) -> None:
@@ -1489,6 +1489,20 @@ add_custom_target(all_files ALL DEPENDS out.txt)
             tmp_path, "add_custom_command(OUTPUT new.txt APPEND DEPENDS in.txt)\n"
         )
     assert "not already a custom command output" in capsys.readouterr().err
+
+
+def test_add_custom_command_comment(tmp_path: Path) -> None:
+    """The comment is shown instead of the commands, on one line."""
+    output = _configure_and_build(
+        tmp_path,
+        """\
+add_custom_command(OUTPUT out.txt COMMAND ${CMAKE_COMMAND} -E touch out.txt
+  COMMENT "Costs $5 in $<CONFIG>\n  mode")
+add_custom_target(all_files ALL DEPENDS out.txt)
+""",
+    )
+    assert "Costs $5 in Debug mode" in output
+    assert "touch" not in output
 
 
 def test_working_directory_with_spaces(tmp_path: Path) -> None:
