@@ -1120,6 +1120,13 @@ def _quote_if_spaced(part: str) -> str:
     return _quote_ninja_cmd_part(part) if re.search(r"\s", part) else part
 
 
+def _quote_node(node: str, builddir: str) -> str:
+    """Quote a Ninja node for a command line if its path contains whitespace,
+    also if that's in $builddir, e.g. an absolute one of an external project."""
+    path = node.replace("$builddir", builddir, 1)
+    return _quote_ninja_cmd_part(path) if re.search(r"\s", path) else node
+
+
 def _dependency_link_options(
     ctx: BuildContext,
     target_name: str,
@@ -1367,7 +1374,7 @@ def _cd_command(working_dir: str, source_dir: Path | None) -> str | None:
             pass
     if platform.system() == "Windows":
         return f"cd /D {_quote_ninja_cmd_part(target)}"
-    return f"cd {to_posix_path(target)}"
+    return f"cd {_quote_if_spaced(to_posix_path(target))}"
 
 
 def _join_command_lines(lines: list[str]) -> str:
@@ -2614,7 +2621,7 @@ def generate_ninja(
                     if changed_directory or ct_build_events
                     else stamp
                 )
-                ct_cmd_parts.append(f"touch {touched}")
+                ct_cmd_parts.append(f"touch {_quote_node(touched, builddir)}")
                 n.build(
                     [stamp],
                     "custom_command",
@@ -3404,7 +3411,7 @@ def generate_ninja(
                     if pch_flags
                     else None,
                 )
-                include_flags = [f"-include {header_node}"]
+                include_flags = [f"-include {_quote_node(header_node, builddir)}"]
                 if ctx.variables.get(f"CMAKE_{language}_COMPILER_ID") == "GNU":
                     include_flags.insert(0, "-Winvalid-pch")
                 pch[language] = (include_flags, pch_node)
@@ -4354,6 +4361,8 @@ def generate_ninja(
                 if test_cwd is not None:
                     if test_cwd != "$builddir":
                         test_cwd = _quote_test_arg(test_cwd)
+                    else:
+                        test_cwd = _quote_node(test_cwd, builddir)
                     if platform.system() == "Windows":
                         # Ninja runs the command with CreateProcess, without a
                         # shell, so neither cd nor && exist. Change the
@@ -4402,7 +4411,8 @@ def generate_ninja(
                 include_path = to_posix_path(ctx.build_dir / include_file)
                 name = Path(include_file).stem
                 include_variables: dict[str, str | list[str] | None] = {
-                    "cmd": f"{run_include_cmd} {_quote_ninja_cmd_part(include_path)} $builddir",
+                    "cmd": f"{run_include_cmd} {_quote_ninja_cmd_part(include_path)}"
+                    f" {_quote_node('$builddir', builddir)}",
                     "name": name,
                 }
                 # The tests are discovered when building, e.g. in POST_BUILD

@@ -2,6 +2,7 @@
 
 import platform
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -1442,3 +1443,35 @@ add_custom_command(OUTPUT both.txt COMMAND gen both.txt
     assert both[0] == "build $builddir/sub/both.txt: custom_command sub/in.c"
     assert any(line.startswith("  depfile = $builddir/") for line in both)
     assert "  deps = gcc" in both
+
+
+def _configure_and_build(source_dir: Path, cmake: str) -> str:
+    from cja.generator import configure
+
+    (source_dir / "CMakeLists.txt").write_text(
+        f"cmake_minimum_required(VERSION 3.20)\nproject(custom C)\n{cmake}"
+    )
+    configure(source_dir, "build", strict=True)
+    return _ninja(source_dir)
+
+
+def _ninja(source_dir: Path) -> str:
+    result = subprocess.run(
+        ["ninja"], cwd=source_dir, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def test_working_directory_with_spaces(tmp_path: Path) -> None:
+    (tmp_path / "with space").mkdir()
+    _configure_and_build(
+        tmp_path,
+        """\
+add_custom_command(OUTPUT out.txt
+  COMMAND ${CMAKE_COMMAND} -E touch here.txt ${CMAKE_CURRENT_BINARY_DIR}/out.txt
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/with\\ space)
+add_custom_target(all_files ALL DEPENDS out.txt)
+""",
+    )
+    assert (tmp_path / "with space" / "here.txt").exists()
