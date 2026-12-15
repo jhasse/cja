@@ -75,6 +75,7 @@ class FunctionDef:
     params: list[str]
     body: list  # list[Command] - forward reference
     defining_file: Path
+    line: int = 0
 
 
 @dataclass

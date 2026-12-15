@@ -728,3 +728,30 @@ def test_undefined_variable_in_if_strequale_empty_nested_expansion(
     err = capsys.readouterr().err
     assert err == ""
     assert ctx.variables["HIT"] == "yes"
+
+
+def test_current_function_variables(tmp_path: Path) -> None:
+    """They're about where the function is defined, unlike the ones about the
+    current list file, which is the caller's."""
+    (tmp_path / "modules").mkdir()
+    (tmp_path / "modules" / "Mine.cmake").write_text("""\
+function(My_Function)
+  set(result "${CMAKE_CURRENT_FUNCTION}|${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
+    "${CMAKE_CURRENT_FUNCTION_LIST_FILE}|${CMAKE_CURRENT_FUNCTION_LIST_LINE}"
+    "${CMAKE_CURRENT_LIST_DIR}" PARENT_SCOPE)
+endfunction()
+""")
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    ctx.variables["CMAKE_CURRENT_LIST_DIR"] = "caller"
+    commands = [
+        Command(name="include", args=["modules/Mine.cmake"], line=1),
+        Command(name="my_function", args=[], line=2),
+    ]
+    process_commands(commands, ctx)
+    modules = (tmp_path / "modules").as_posix()
+    assert ctx.variables["result"].split(";") == [
+        f"My_Function|{modules}",
+        f"{modules}/Mine.cmake|1",
+        "caller",
+    ]
+    assert "CMAKE_CURRENT_FUNCTION" not in ctx.variables

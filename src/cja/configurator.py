@@ -4230,6 +4230,14 @@ int main() {{
                             ctx.variables[param] = ""
                     extra_args = args[len(func_def.params) :]
                     ctx.variables["ARGN"] = ";".join(extra_args)
+                    ctx.variables["CMAKE_CURRENT_FUNCTION"] = func_def.name
+                    ctx.variables["CMAKE_CURRENT_FUNCTION_LIST_FILE"] = to_posix_path(
+                        func_def.defining_file
+                    )
+                    ctx.variables["CMAKE_CURRENT_FUNCTION_LIST_DIR"] = to_posix_path(
+                        func_def.defining_file.parent
+                    )
+                    ctx.variables["CMAKE_CURRENT_FUNCTION_LIST_LINE"] = str(func_def.line)
 
                     saved_parent_scope_vars = ctx.parent_scope_vars
                     ctx.parent_scope_vars = {}

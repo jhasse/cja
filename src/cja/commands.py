@@ -3165,10 +3165,11 @@ def handle_function(
 
     # Store the function definition
     ctx.functions[func_name] = FunctionDef(
-        name=func_name,
+        name=cmd.args[0],
         params=func_params,
         body=body,
         defining_file=ctx.current_list_file,
+        line=cmd.line,
     )
 
     # Skip to after endfunction
