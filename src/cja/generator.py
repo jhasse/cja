@@ -4374,8 +4374,10 @@ def generate_ninja(
                 if target_exe is not None:
                     if test_cwd == "$builddir" and target_exe.startswith("$builddir/"):
                         cmd[0] = "./" + target_exe[len("$builddir/") :]
-                    elif test_cwd is None:
-                        # Unescaped, so that Ninja expands $builddir
+                    elif test_cwd is None and platform.system() != "Windows":
+                        # Unescaped, so that Ninja expands $builddir. Not on
+                        # Windows, where CreateProcess doesn't find a relative
+                        # path like build/app.exe.
                         cmd[0] = target_exe
                     else:
                         # Like CMake, the absolute path, as the test runs in
