@@ -4575,15 +4575,31 @@ def generate_ninja(
                             False,
                         )
 
+            if platform.system() == "Windows":
+                # There's no mkdir -p or cp, and no executable bit
+                cja_parts = ctx.cja_cmd or _resolve_cja_cmd()
+                cja_exe = " ".join(_quote_ninja_cmd_part(p) for p in cja_parts)
+                install_command = _join_command_lines(
+                    [
+                        f"{cja_exe} -E make_directory $out_dir",
+                        f"{cja_exe} -E copy $in $out",
+                    ]
+                )
+                install_program_command = install_command
+            else:
+                install_command = "mkdir -p $out_dir && cp $in $out"
+                install_program_command = (
+                    "mkdir -p $out_dir && cp $in $out && chmod 755 $out"
+                )
             n.rule(
                 "install_file",
-                command="mkdir -p $out_dir && cp $in $out",
+                command=install_command,
                 description="Installing $out",
             )
             if any(program for _, program in installed.values()):
                 n.rule(
                     "install_program",
-                    command="mkdir -p $out_dir && cp $in $out && chmod 755 $out",
+                    command=install_program_command,
                     description="Installing $out",
                 )
             n.newline()
