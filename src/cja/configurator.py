@@ -1240,6 +1240,7 @@ def process_commands(
                     )
                     continue
                 frame.directory.deferred_calls = None
+                ctx.finish_directory()
             if frame.on_exit:
                 frame.on_exit()
             stack.pop()

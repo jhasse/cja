@@ -295,6 +295,9 @@ class BuildContext:
     # The include_directories(SYSTEM) of each directory, keyed like the
     # INCLUDE_DIRECTORIES in directory_properties
     directory_system_include_dirs: dict[str, list[str]] = field(default_factory=dict)
+    # The normal variables with flags, e.g. CMAKE_CXX_FLAGS, at the end of each
+    # directory, by its key in directory_properties, see directory_flags()
+    directory_flag_variables: dict[str, dict[str, str]] = field(default_factory=dict)
     # The directory that each directory was added from, by their keys in
     # directory_properties; the top-level directory has none
     directory_parents: dict[str, str] = field(default_factory=dict)
@@ -551,6 +554,31 @@ class BuildContext:
         )
         self.directories.append(directory)
         return directory
+
+    def finish_directory(self) -> None:
+        """Keep the flags of the current directory, as its variables are gone once
+        it's left."""
+        self.directory_flag_variables[self.directory_key(self.current_source_dir)] = {
+            name: value
+            for name in self.variables.normal_bindings
+            if "_FLAGS" in name and (value := self.normal_variable(name)) is not None
+        }
+
+    def directory_flags(self, source_dir: Path | None, name: str) -> str:
+        """The value of a variable like CMAKE_CXX_FLAGS for the targets of a directory.
+
+        Like in CMake, that's the one at the end of the directory that they were
+        created in, so it doesn't matter if it was set before or after them, and
+        one set in a subdirectory is only for the targets there.
+        """
+        variables = (
+            self.directory_flag_variables.get(self.directory_key(source_dir))
+            if source_dir
+            else None
+        )
+        if variables is None:
+            return self.variable_value(name)
+        return variables.get(name, self.cache_values.get(name, ""))
 
     def directory_key(self, source_dir: Path) -> str:
         """The key of a directory in directory_properties, like set_property() uses."""

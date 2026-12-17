@@ -1693,57 +1693,55 @@ def generate_ninja(
 
         # Compile rules - include build type flags
         base_cflags = f"-fdiagnostics-color {build_type_flags} {ipo_flags}".strip()
-        c_flags = ctx.variables.get("CMAKE_C_FLAGS", "")
-        c_flags_config = ctx.variables.get(f"CMAKE_C_FLAGS_{build_type}", "")
-        if c_flags_config:
-            c_flags = f"{c_flags} {c_flags_config}".strip()
-        cxx_flags = ctx.variables.get("CMAKE_CXX_FLAGS", "")
-        cxx_flags_config = ctx.variables.get(f"CMAKE_CXX_FLAGS_{build_type}", "")
-        if cxx_flags_config:
-            cxx_flags = f"{cxx_flags} {cxx_flags_config}".strip()
-        cxx_flags = _normalize_windows_clang_cxx_std(cxx_flags, windows_clangxx)
+
+        @functools.cache
+        def language_flags(directory: Path | None) -> tuple[str, str]:
+            """CMAKE_C_FLAGS and CMAKE_CXX_FLAGS of a directory, each followed by
+            the ones for the build type."""
+            c_flags, cxx_flags = (
+                " ".join(
+                    ctx.directory_flags(directory, name).strip()
+                    for name in (f"CMAKE_{lang}_FLAGS", f"CMAKE_{lang}_FLAGS_{build_type}")
+                ).strip()
+                for lang in ("C", "CXX")
+            )
+            return c_flags, _normalize_windows_clang_cxx_std(cxx_flags, windows_clangxx)
+
+        # Directories with other flags than the top-level one have rules of their
+        # own, whose names end with a number. These are the suffixes by the flags.
+        rule_suffixes = {language_flags(None): ""}
+        for target in (*ctx.libraries, *ctx.executables):
+            rule_suffixes.setdefault(
+                language_flags(target.source_dir), f"_{len(rule_suffixes)}"
+            )
+
+        def rule_suffix(target: Library | Executable) -> str:
+            return rule_suffixes[language_flags(target.source_dir)]
+
         # Like in CMake, executables, shared libraries and modules each have
         # linker flags of their own, followed by the ones for the build type.
+        def linker_flags(directory: Path | None, cmake_variable: str) -> str:
+            linker_flags_parts = [
+                build_type_link_flags,
+                ctx.directory_flags(directory, cmake_variable),
+                ctx.directory_flags(directory, f"{cmake_variable}_{build_type}")
+                if build_type
+                else "",
+                ctx.directory_flags(directory, "CMAKE_LINKER_FLAGS"),
+                ipo_link_flags,
+            ]
+            # Like in CMake, a "$" of the linker flags isn't one of Ninja's,
+            # e.g. the one of $ORIGIN.
+            return (
+                " ".join(p for p in linker_flags_parts if p).strip().replace("$", "$$")
+            )
+
         for ninja_variable, cmake_variable in (
             ("ldflags", "CMAKE_EXE_LINKER_FLAGS"),
             ("shared_ldflags", "CMAKE_SHARED_LINKER_FLAGS"),
             ("module_ldflags", "CMAKE_MODULE_LINKER_FLAGS"),
         ):
-            linker_flags_parts = [
-                build_type_link_flags,
-                ctx.variables.get(cmake_variable, ""),
-                ctx.variables.get(f"{cmake_variable}_{build_type}", "")
-                if build_type
-                else "",
-                ctx.variables.get("CMAKE_LINKER_FLAGS", ""),
-                ipo_link_flags,
-            ]
-            linker_flags = " ".join(p for p in linker_flags_parts if p).strip()
-            # Like in CMake, a "$" of the linker flags isn't one of Ninja's,
-            # e.g. the one of $ORIGIN.
-            n.variable(ninja_variable, linker_flags.replace("$", "$$"))
-
-        n.rule(
-            "cc",
-            command=f"$cc -MD -MF $out.d {base_cflags} {c_flags} $cflags -c $in -o $out".replace(
-                "  ", " "
-            ).strip(),
-            depfile="$out.d",
-            deps="gcc",
-            description="\x1b[32mCompiling $in\x1b[0m",
-        )
-        n.newline()
-
-        n.rule(
-            "cxx",
-            command=f"$cxx -MD -MF $out.d {base_cflags} {cxx_flags} $cflags -c $in -o $out".replace(
-                "  ", " "
-            ).strip(),
-            depfile="$out.d",
-            deps="gcc",
-            description="\x1b[32mCompiling $in\x1b[0m",
-        )
-        n.newline()
+            n.variable(ninja_variable, linker_flags(None, cmake_variable))
 
         has_pch = any(
             prop in t.properties
@@ -1754,32 +1752,55 @@ def generate_ninja(
                 "PRECOMPILE_HEADERS_REUSE_FROM",
             )
         )
-        if has_pch:
-            for pch_rule, compiler, lang_flags, header_lang in (
-                ("cc_pch", "$cc", c_flags, "c-header"),
-                ("cxx_pch", "$cxx", cxx_flags, "c++-header"),
-            ):
-                n.rule(
-                    pch_rule,
-                    command=f"{compiler} -MD -MF $out.d {base_cflags} {lang_flags} $cflags -x {header_lang} -c $in -o $out".replace(
-                        "  ", " "
-                    ).strip(),
-                    depfile="$out.d",
-                    deps="gcc",
-                    description="\x1b[32mPrecompiling $in\x1b[0m",
-                )
-                n.newline()
+        for (c_flags, cxx_flags), suffix in rule_suffixes.items():
+            n.rule(
+                f"cc{suffix}",
+                command=f"$cc -MD -MF $out.d {base_cflags} {c_flags} $cflags -c $in -o $out".replace(
+                    "  ", " "
+                ).strip(),
+                depfile="$out.d",
+                deps="gcc",
+                description="\x1b[32mCompiling $in\x1b[0m",
+            )
+            n.newline()
 
-        # Assembly: compilers typically do not write a depfile for .s/.S, and a
-        # missing depfile makes ninja rebuild the object on every invocation.
-        n.rule(
-            "asm",
-            command=f"$cc {base_cflags} {c_flags} $cflags -c $in -o $out".replace(
-                "  ", " "
-            ).strip(),
-            description="\x1b[32mCompiling $in\x1b[0m",
-        )
-        n.newline()
+            n.rule(
+                f"cxx{suffix}",
+                command=f"$cxx -MD -MF $out.d {base_cflags} {cxx_flags} $cflags -c $in -o $out".replace(
+                    "  ", " "
+                ).strip(),
+                depfile="$out.d",
+                deps="gcc",
+                description="\x1b[32mCompiling $in\x1b[0m",
+            )
+            n.newline()
+
+            if has_pch:
+                for pch_rule, compiler, lang_flags, header_lang in (
+                    ("cc_pch", "$cc", c_flags, "c-header"),
+                    ("cxx_pch", "$cxx", cxx_flags, "c++-header"),
+                ):
+                    n.rule(
+                        f"{pch_rule}{suffix}",
+                        command=f"{compiler} -MD -MF $out.d {base_cflags} {lang_flags} $cflags -x {header_lang} -c $in -o $out".replace(
+                            "  ", " "
+                        ).strip(),
+                        depfile="$out.d",
+                        deps="gcc",
+                        description="\x1b[32mPrecompiling $in\x1b[0m",
+                    )
+                    n.newline()
+
+            # Assembly: compilers typically do not write a depfile for .s/.S, and a
+            # missing depfile makes ninja rebuild the object on every invocation.
+            n.rule(
+                f"asm{suffix}",
+                command=f"$cc {base_cflags} {c_flags} $cflags -c $in -o $out".replace(
+                    "  ", " "
+                ).strip(),
+                description="\x1b[32mCompiling $in\x1b[0m",
+            )
+            n.newline()
 
         # Archive rule for static libraries
         # We must delete the old archive before creating a new one because
@@ -1806,44 +1827,45 @@ def generate_ninja(
         )
         n.newline()
 
-        # Link rules. Like in CMake, the compiler gets the flags that the
-        # language it links as is compiled with: the ones of the build type
-        # and CMAKE_<LANG>_FLAGS, as e.g. -fsanitize=address, -stdlib=libc++
-        # or -m32 are for the linker as well.
-        c_link = " ".join(
-            filter(None, ("$cc -fdiagnostics-color", build_type_flags, c_flags))
-        )
-        cxx_link = " ".join(
-            filter(None, ("$cxx -fdiagnostics-color", build_type_flags, cxx_flags))
-        )
-        n.rule(
-            "link",
-            command=f"{c_link} $in -o $out $ldflags $libs",
-            description="\x1b[32;1mLinking C executable $out\x1b[0m",
-        )
-        n.newline()
-
-        n.rule(
-            "link_cxx",
-            command=f"{cxx_link} $in -o $out $ldflags $libs",
-            description="\x1b[32;1mLinking C++ executable $out\x1b[0m",
-        )
-        n.newline()
-
         shared_link_flag = "-dynamiclib" if platform.system() == "Darwin" else "-shared"
-        n.rule(
-            "solink",
-            command=f"{c_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
-            description="\x1b[32;1mLinking C shared library $out\x1b[0m",
-        )
-        n.newline()
+        for (c_flags, cxx_flags), suffix in rule_suffixes.items():
+            # Link rules. Like in CMake, the compiler gets the flags that the
+            # language it links as is compiled with: the ones of the build type
+            # and CMAKE_<LANG>_FLAGS, as e.g. -fsanitize=address, -stdlib=libc++
+            # or -m32 are for the linker as well.
+            c_link = " ".join(
+                filter(None, ("$cc -fdiagnostics-color", build_type_flags, c_flags))
+            )
+            cxx_link = " ".join(
+                filter(None, ("$cxx -fdiagnostics-color", build_type_flags, cxx_flags))
+            )
+            n.rule(
+                f"link{suffix}",
+                command=f"{c_link} $in -o $out $ldflags $libs",
+                description="\x1b[32;1mLinking C executable $out\x1b[0m",
+            )
+            n.newline()
 
-        n.rule(
-            "solink_cxx",
-            command=f"{cxx_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
-            description="\x1b[32;1mLinking C++ shared library $out\x1b[0m",
-        )
-        n.newline()
+            n.rule(
+                f"link_cxx{suffix}",
+                command=f"{cxx_link} $in -o $out $ldflags $libs",
+                description="\x1b[32;1mLinking C++ executable $out\x1b[0m",
+            )
+            n.newline()
+
+            n.rule(
+                f"solink{suffix}",
+                command=f"{c_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
+                description="\x1b[32;1mLinking C shared library $out\x1b[0m",
+            )
+            n.newline()
+
+            n.rule(
+                f"solink_cxx{suffix}",
+                command=f"{cxx_link} {shared_link_flag} $in -o $out $shared_ldflags $libs",
+                description="\x1b[32;1mLinking C++ shared library $out\x1b[0m",
+            )
+            n.newline()
 
         # Windows resource compilation (llvm-rc, clang-only, no mt.exe)
         if platform.system() == "Windows":
@@ -3426,7 +3448,7 @@ def generate_ninja(
                 )
                 n.build(
                     pch_node,
-                    "cxx_pch" if language == "CXX" else "cc_pch",
+                    f"{'cxx' if language == 'CXX' else 'cc'}_pch{rule_suffix(target)}",
                     header_node,
                     order_only=order_only or None,
                     variables=cast(
@@ -3724,7 +3746,7 @@ def generate_ninja(
 
                 n.build(
                     obj_name,
-                    rule,
+                    f"{rule}{rule_suffix(lib)}",
                     actual_source,
                     implicit=source_depends,
                     order_only=lib_order_only or None,
@@ -3805,12 +3827,16 @@ def generate_ninja(
             lib_link_variables: dict[str, str | list[str] | None] = {}
             if lib_link_flags:
                 lib_link_variables["libs"] = " ".join(lib_link_flags)
-            if lib.lib_type == "MODULE":
+            ldflags_variable = f"CMAKE_{lib.lib_type}_LINKER_FLAGS"
+            ldflags = linker_flags(lib.source_dir, ldflags_variable)
+            if ldflags != linker_flags(None, ldflags_variable):
+                lib_link_variables["shared_ldflags"] = ldflags
+            elif lib.lib_type == "MODULE":
                 # The rule is the one of shared libraries.
                 lib_link_variables["shared_ldflags"] = "$module_ldflags"
             n.build(
                 lib_name,
-                link_rule,
+                f"{link_rule}{rule_suffix(lib)}",
                 [*objects, *lib_link_inputs],
                 implicit=[
                     *_pre_link_step(lib, [*objects, *lib_link_inputs]),
@@ -4100,7 +4126,7 @@ def generate_ninja(
 
                 n.build(
                     obj_name,
-                    rule,
+                    f"{rule}{rule_suffix(exe)}",
                     actual_source,
                     implicit=source_depends,
                     order_only=exe_order_only or None,
@@ -4182,9 +4208,12 @@ def generate_ninja(
             variables: dict[str, str | list[str] | None] = {}
             if link_flags:
                 variables["libs"] = " ".join(link_flags)
+            ldflags = linker_flags(exe.source_dir, "CMAKE_EXE_LINKER_FLAGS")
+            if ldflags != linker_flags(None, "CMAKE_EXE_LINKER_FLAGS"):
+                variables["ldflags"] = ldflags
             n.build(
                 exe_name,
-                link_rule,
+                f"{link_rule}{rule_suffix(exe)}",
                 link_inputs,
                 implicit=[*_pre_link_step(exe, link_inputs), *link_depends] or None,
                 order_only=exe_order_only or None,
