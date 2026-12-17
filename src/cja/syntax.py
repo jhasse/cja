@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .cmake_path import generic_path, path_components
 from .parser import Command
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
@@ -168,15 +169,6 @@ def _is_newer_than(file1: str, file2: str) -> bool:
     except OSError:
         return True
 
-
-def _path_components(path: str) -> list[str]:
-    """Split a path for PATH_EQUAL, where repeated separators count as one."""
-    if platform.system() == "Windows":
-        path = path.replace("\\", "/")
-    parts = [part for part in path.split("/") if part]
-    if path.endswith("/") and parts:
-        parts.append("")  # A trailing separator ends in an empty component
-    return ["/" if path.startswith("/") else "", *parts]
 
 # The longest prefixes sscanf("%lg") reads as a number.
 _SPECIAL_NUMBER_RE = re.compile(
@@ -345,7 +337,9 @@ def evaluate_condition(
                 if op == "IS_NEWER_THAN":
                     return _is_newer_than(left, right)
                 if op == "PATH_EQUAL":
-                    return _path_components(left_val) == _path_components(right_val)
+                    return path_components(generic_path(left_val)) == path_components(
+                        generic_path(right_val)
+                    )
                 if op == "IN_LIST":
                     # The right side always names a list variable.
                     items = variables.get(right)

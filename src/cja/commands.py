@@ -3,6 +3,7 @@ import glob as py_glob
 import hashlib
 import json
 import os
+import platform
 import random
 import re
 import shutil
@@ -17,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
+from . import cmake_path
 from .build_context import (
     BuildContext,
     ConfigureDependGlob,
@@ -2118,6 +2120,244 @@ def handle_get_filename_component(
                 ctx.set_cache(name, value)
             else:
                 ctx.variables[name] = value
+
+
+class _PathError(Exception):
+    """A cmake_path() call CMake rejects."""
+
+
+# The parts of a path for cmake_path(GET) and cmake_path(HAS_<part>)
+_PATH_PARTS: dict[str, Callable[[str], str]] = {
+    "ROOT_NAME": lambda path: cmake_path.split_root(path)[0],
+    "ROOT_DIRECTORY": lambda path: cmake_path.split_root(path)[1],
+    "ROOT_PATH": lambda path: "".join(cmake_path.split_root(path)[:2]),
+    "FILENAME": cmake_path.filename,
+    "EXTENSION": cmake_path.extension,
+    "STEM": cmake_path.stem,
+    "RELATIVE_PART": lambda path: cmake_path.split_root(path)[2],
+    "PARENT_PATH": cmake_path.parent_path,
+}
+# The options of the subcommands that change a path, or write the result to
+# OUTPUT_VARIABLE, and how many inputs they take at most
+_PATH_CHANGES: dict[str, tuple[tuple[str, ...], int | None]] = {
+    "APPEND": ((), None),
+    "APPEND_STRING": ((), None),
+    "REMOVE_FILENAME": ((), 0),
+    "REPLACE_FILENAME": ((), 1),
+    "REMOVE_EXTENSION": (("LAST_ONLY",), 0),
+    "REPLACE_EXTENSION": (("LAST_ONLY",), 1),
+    "NORMAL_PATH": ((), 0),
+    "RELATIVE_PATH": (("BASE_DIRECTORY",), 0),
+    "ABSOLUTE_PATH": (("BASE_DIRECTORY", "NORMALIZE"), 0),
+}
+
+
+def handle_cmake_path(
+    ctx: BuildContext,
+    cmd: Command,
+    args: list[str],
+    strict: bool,
+) -> None:
+    """Handle cmake_path() command."""
+    try:
+        name, value = _run_cmake_path(ctx, args)
+        if not name:
+            raise _PathError("Invalid name for output variable.")
+    except _PathError as e:
+        message = f"cmake_path {e}"
+        if strict:
+            ctx.print_error(message, cmd.line)
+            sys.exit(1)
+        ctx.print_warning(message, cmd.line)
+        return
+    ctx.variables[name] = value
+
+
+def _run_cmake_path(ctx: BuildContext, args: list[str]) -> tuple[str, str]:
+    """The variable that a cmake_path() call sets, and its value."""
+    if len(args) < 2:
+        raise _PathError("must be called with at least two arguments.")
+    subcommand = args[0]
+
+    def check_count(valid: bool, expected: str) -> None:
+        if not valid:
+            raise _PathError(f"{subcommand} must be called with {expected} arguments.")
+
+    def parse(
+        start: int, options: tuple[str, ...], min_inputs: int, max_inputs: int | None
+    ) -> tuple[list[str], dict[str, str]]:
+        inputs, values = _parse_path_options(args[start:], options)
+        if len(inputs) < min_inputs or (
+            max_inputs is not None and len(inputs) > max_inputs
+        ):
+            raise _PathError(f"{subcommand} called with unexpected arguments.")
+        return inputs, values
+
+    def path_variable() -> str:
+        value = ctx.variables.get(args[1])
+        if value is None or value == UNDEFINED_VAR_SENTINEL:
+            raise _PathError(f"undefined variable for input path: {args[1]}")
+        return cmake_path.generic_path(value)
+
+    def normalized(path: str, options: dict[str, str]) -> str:
+        return cmake_path.normalize_path(path) if "NORMALIZE" in options else path
+
+    def boolean(value: bool) -> str:
+        return "ON" if value else "OFF"
+
+    if subcommand == "GET":
+        # cmake_path(GET <path-var> <part> [LAST_ONLY] <out-var>)
+        check_count(len(args) >= 4, "at least three")
+        part = args[2]
+        if part not in _PATH_PARTS:
+            raise _PathError(f"GET called with an unknown action: {part}.")
+        last_only = ("LAST_ONLY",) if part in ("EXTENSION", "STEM") else ()
+        (output,), options = parse(3, last_only, 1, 1)
+        path = path_variable()
+        if "LAST_ONLY" not in options:
+            return output, _PATH_PARTS[part](path)
+        if part == "STEM":
+            return output, cmake_path.stem(path, last_only=True)
+        return output, cmake_path.extension(path, last_only=True)
+
+    if subcommand.startswith("HAS_") and subcommand[4:] in _PATH_PARTS:
+        # cmake_path(HAS_<part> <path-var> <out-var>)
+        check_count(len(args) == 3, "two")
+        return args[2], boolean(bool(_PATH_PARTS[subcommand[4:]](path_variable())))
+
+    if subcommand in ("IS_ABSOLUTE", "IS_RELATIVE"):
+        # cmake_path(IS_ABSOLUTE|IS_RELATIVE <path-var> <out-var>)
+        check_count(len(args) == 3, "two")
+        absolute = cmake_path.is_absolute(path_variable())
+        return args[2], boolean(absolute == (subcommand == "IS_ABSOLUTE"))
+
+    if subcommand == "IS_PREFIX":
+        # cmake_path(IS_PREFIX <path-var> <input> [NORMALIZE] <out-var>)
+        check_count(len(args) in (4, 5), "three or four")
+        (path, output), options = parse(2, ("NORMALIZE",), 2, 2)
+        return output, boolean(
+            cmake_path.is_path_prefix(
+                normalized(path_variable(), options),
+                normalized(cmake_path.generic_path(path), options),
+            )
+        )
+
+    if subcommand == "COMPARE":
+        # cmake_path(COMPARE <input1> EQUAL|NOT_EQUAL <input2> <out-var>)
+        check_count(len(args) == 5, "four")
+        if args[2] not in ("EQUAL", "NOT_EQUAL"):
+            raise _PathError(
+                f"COMPARE called with an unknown comparison operator: {args[2]}."
+            )
+        left, right = (
+            cmake_path.path_components(cmake_path.generic_path(path))
+            for path in (args[1], args[3])
+        )
+        return args[4], boolean((left == right) == (args[2] == "EQUAL"))
+
+    if subcommand == "SET":
+        # cmake_path(SET <path-var> [NORMALIZE] <input>)
+        check_count(len(args) in (3, 4), "two or three")
+        (path,), options = parse(2, ("NORMALIZE",), 1, 1)
+        return args[1], normalized(cmake_path.from_native_path(path), options)
+
+    if subcommand == "NATIVE_PATH":
+        # cmake_path(NATIVE_PATH <path-var> [NORMALIZE] <out-var>)
+        check_count(len(args) in (3, 4), "two or three")
+        (output,), options = parse(2, ("NORMALIZE",), 1, 1)
+        return output, cmake_path.to_native_path(normalized(path_variable(), options))
+
+    if subcommand == "CONVERT":
+        # cmake_path(CONVERT <input> TO_CMAKE_PATH_LIST|TO_NATIVE_PATH_LIST
+        #   <out-var> [NORMALIZE])
+        check_count(len(args) in (4, 5), "three or four")
+        if args[2] not in ("TO_CMAKE_PATH_LIST", "TO_NATIVE_PATH_LIST"):
+            raise _PathError(f"CONVERT called with an unknown action: {args[2]}.")
+        _, options = parse(4, ("NORMALIZE",), 0, 0)
+        # Only Windows separates the paths of a search path like a list.
+        separator = ";" if platform.system() == "Windows" else ":"
+        if args[2] == "TO_CMAKE_PATH_LIST":
+            paths = [p for part in args[1].split(separator) for p in expand_list(part)]
+            return args[3], ";".join(
+                normalized(cmake_path.from_native_path(path), options)
+                for path in paths
+                if path
+            )
+        return args[3], separator.join(
+            cmake_path.to_native_path(
+                normalized(cmake_path.generic_path(path), options)
+            )
+            for path in expand_list(args[1])
+            if path
+        )
+
+    if subcommand == "HASH":
+        # cmake_path(HASH <path-var> <out-var>)
+        check_count(len(args) == 3, "two")
+        path = cmake_path.normalize_path(path_variable())
+        # CMake only documents that equal paths have the same hash.
+        return args[2], hashlib.sha256(path.encode()).hexdigest()[:16]
+
+    if subcommand not in _PATH_CHANGES:
+        raise _PathError(f"does not recognize sub-command {subcommand}")
+
+    # cmake_path(<subcommand> <path-var> [<input>...] [<options>...]
+    #   [OUTPUT_VARIABLE <out-var>])
+    option_names, max_inputs = _PATH_CHANGES[subcommand]
+    inputs, options = parse(2, ("OUTPUT_VARIABLE", *option_names), 0, max_inputs)
+    output = options.get("OUTPUT_VARIABLE", args[1])
+    inputs = [cmake_path.generic_path(path) for path in inputs]
+    last_only = "LAST_ONLY" in options
+    base = cmake_path.generic_path(
+        options.get("BASE_DIRECTORY", str(ctx.current_source_dir))
+    )
+    if subcommand == "APPEND":
+        # The only subcommand that takes an undefined variable
+        path = cmake_path.generic_path(ctx.variable_value(args[1]))
+        for other in inputs:
+            path = cmake_path.append_path(path, other)
+        return output, path
+    path = path_variable()
+    if subcommand == "APPEND_STRING":
+        path += "".join(inputs)
+    elif subcommand == "REMOVE_FILENAME":
+        path = cmake_path.remove_filename(path)
+    elif subcommand == "REPLACE_FILENAME":
+        path = cmake_path.replace_filename(path, "".join(inputs))
+    elif subcommand in ("REMOVE_EXTENSION", "REPLACE_EXTENSION"):
+        path = cmake_path.replace_extension(path, "".join(inputs), last_only)
+    elif subcommand == "NORMAL_PATH":
+        path = cmake_path.normalize_path(path)
+    elif subcommand == "RELATIVE_PATH":
+        path = cmake_path.relative_path(path, base)
+    elif subcommand == "ABSOLUTE_PATH":
+        path = normalized(cmake_path.absolute_path(path, base), options)
+    return output, path
+
+
+def _parse_path_options(
+    args: list[str], options: tuple[str, ...]
+) -> tuple[list[str], dict[str, str]]:
+    """Split arguments of cmake_path() into its inputs and the given options.
+
+    Flags have an empty value.
+    """
+    inputs: list[str] = []
+    values: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        name = args[i]
+        i += 1
+        if name not in options:
+            inputs.append(name)
+        elif name in ("LAST_ONLY", "NORMALIZE"):
+            values[name] = ""
+        else:
+            if i == len(args) or args[i] in options:
+                raise _PathError(f"{name} is missing a value.")
+            values[name] = args[i]
+            i += 1
+    return inputs, values
 
 
 def _add_imported_library(

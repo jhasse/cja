@@ -43,6 +43,7 @@ from .commands import (
     handle_cmake_dependent_option,
     handle_cmake_language,
     handle_cmake_parse_arguments,
+    handle_cmake_path,
     handle_configure_file,
     handle_file,
     handle_function,
@@ -2597,6 +2598,9 @@ int main() {{
 
             case "get_filename_component":
                 handle_get_filename_component(ctx, cmd, args, strict)
+
+            case "cmake_path":
+                handle_cmake_path(ctx, cmd, args, strict)
 
             case "separate_arguments":
                 handle_separate_arguments(ctx, cmd, args, strict)
