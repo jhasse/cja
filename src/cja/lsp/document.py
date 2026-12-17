@@ -258,6 +258,46 @@ _FILE_OUTPUT = {
     "READ_SYMLINK": 2,
     **dict.fromkeys(("MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512"), 2),
 }
+# cmake_path(<subcommand> ...), not counting the options LAST_ONLY and NORMALIZE
+_PATH_OUTPUT = {
+    "GET": 3,
+    "COMPARE": 4,
+    "CONVERT": 3,
+    "IS_PREFIX": 3,
+    **dict.fromkeys(
+        (
+            "HAS_ROOT_NAME",
+            "HAS_ROOT_DIRECTORY",
+            "HAS_ROOT_PATH",
+            "HAS_FILENAME",
+            "HAS_EXTENSION",
+            "HAS_STEM",
+            "HAS_RELATIVE_PART",
+            "HAS_PARENT_PATH",
+            "IS_ABSOLUTE",
+            "IS_RELATIVE",
+            "NATIVE_PATH",
+            "HASH",
+        ),
+        2,
+    ),
+    # Except for SET, these change the path variable only without OUTPUT_VARIABLE
+    **dict.fromkeys(
+        (
+            "SET",
+            "APPEND",
+            "APPEND_STRING",
+            "REMOVE_FILENAME",
+            "REPLACE_FILENAME",
+            "REMOVE_EXTENSION",
+            "REPLACE_EXTENSION",
+            "NORMAL_PATH",
+            "RELATIVE_PATH",
+            "ABSOLUTE_PATH",
+        ),
+        1,
+    ),
+}
 
 TARGET_COMMANDS = frozenset({"add_executable", "add_library", "add_custom_target"})
 
@@ -560,6 +600,13 @@ def _output_indices(stmt: Statement) -> list[int]:
             indices.append(3)
         else:
             indices.append(_STRING_OUTPUT.get(sub, -100))
+    elif lower == "cmake_path" and "OUTPUT_VARIABLE" not in values:
+        positions = [
+            i for i, value in enumerate(values) if value not in ("LAST_ONLY", "NORMALIZE")
+        ]
+        position = _PATH_OUTPUT.get(values[0])
+        if position is not None and position < len(positions):
+            indices.append(positions[position])
     for idx, value in enumerate(values[:-1]):
         if value in _OUTPUT_KEYWORDS:
             indices.append(idx + 1)
@@ -661,6 +708,9 @@ def _variable_name_indices(stmt: Statement) -> list[int]:
         return [i for i in range(start, end) if _is_variable_name(args[i])]
     if lower == "list" and len(args) >= 2 and _is_variable_name(args[1]):
         return [1]
+    if lower == "cmake_path" and len(args) >= 2 and _is_variable_name(args[1]):
+        # SET only writes the variable, the others take a path instead of one.
+        return [] if args[0].value in ("SET", "COMPARE", "CONVERT") else [1]
     return []
 
 

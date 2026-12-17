@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from cja.lsp.document import (
     TOKEN_MODIFIERS,
     TOKEN_TYPES,
@@ -221,6 +223,60 @@ def test_references_and_hover(tmp_path: Path) -> None:
     assert "https://cmake.org/cmake/help/latest/command/add_executable.html" in hover
     hover = workspace.hover(helpers, position_of(workspace, helpers, "target}", 1))
     assert hover == "parameter of `function(my_helper)`"
+
+
+@pytest.mark.parametrize(
+    "args, defined, referenced",
+    [
+        ("SET p NORMALIZE a/b", "p", "p"),
+        ("GET p FILENAME out", "out", "p out"),
+        ("GET p EXTENSION LAST_ONLY out", "out", "p out"),
+        ("GET p STEM out LAST_ONLY", "out", "p out"),
+        ("HAS_PARENT_PATH p out", "out", "p out"),
+        ("IS_ABSOLUTE p out", "out", "p out"),
+        ("IS_PREFIX p a/b NORMALIZE out", "out", "p out"),
+        ("COMPARE a EQUAL b out", "out", "out"),
+        ("CONVERT a TO_CMAKE_PATH_LIST out NORMALIZE", "out", "out"),
+        ("NATIVE_PATH p NORMALIZE out", "out", "p out"),
+        ("HASH p out", "out", "p out"),
+        # Changed in place, unless there's an output variable
+        ("APPEND p a b", "p", "p"),
+        ("APPEND p a b OUTPUT_VARIABLE out", "out", "p out"),
+        ("REMOVE_EXTENSION p LAST_ONLY", "p", "p"),
+        ("ABSOLUTE_PATH p NORMALIZE OUTPUT_VARIABLE out", "out", "p out"),
+        # Not complete yet
+        ("GET", "", ""),
+        ("GET p", "", "p"),
+        ("GET p FILENAME", "", "p"),
+        ("APPEND p OUTPUT_VARIABLE", "", "p"),
+    ],
+)
+def test_cmake_path_variables(args: str, defined: str, referenced: str) -> None:
+    parsed = parse(f"cmake_path({args})\n")
+    assert [d.name for d in parsed.definitions] == defined.split()
+    assert [r.name for r in parsed.references if r.kind == "variable"] == referenced.split()
+
+
+def test_cmake_path_navigation(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    top = root / "CMakeLists.txt"
+    top.write_text(
+        "set(file a/b.c)\n"
+        "cmake_path(GET file FILENAME name)\n"
+        'message("${name}")\n'
+        "message(${na"
+    )
+    workspace = Workspace()
+    workspace.scan(root)
+
+    offset = position_of(workspace, top, "name}")
+    definitions = workspace.definitions(top, offset)
+    assert [d.start for d in definitions] == [position_of(workspace, top, "name)")]
+    offset = position_of(workspace, top, "file a/b.c")
+    references = workspace.references(top, offset, False)
+    assert position_of(workspace, top, "file FILENAME") in [r.start for r in references]
+    completions = workspace.completions(top, len(top.read_text()))
+    assert "name" in [item["label"] for item in completions]
 
 
 def test_completion(tmp_path: Path) -> None:
