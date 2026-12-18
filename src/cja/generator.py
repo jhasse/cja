@@ -25,7 +25,7 @@ from .build_context import (
     CustomTarget,
     GeneratedFile,
 )
-from .commands import evaluate_glob, glob_watch_dirs
+from .commands import evaluate_glob, glob_watch_dirs, make_c_identifier
 from .configurator import process_commands
 from .find_commands import default_osx_sysroot, find_library_affixes, osx_sysroot
 from .install import (
@@ -981,6 +981,20 @@ def _compile_option_flags(ctx: BuildContext, option: str, target_name: str) -> l
     return [
         flag for flags in _compile_options(ctx, option, target_name) for flag in flags
     ]
+
+
+def _export_macro(lib: Library) -> list[str]:
+    """What's defined for the sources of a shared or module library, if
+    anything, so that its headers can tell them from the ones using it, e.g.
+    for dllexport and dllimport. Like in CMake, that's its DEFINE_SYMBOL
+    property or <target>_EXPORTS.
+    """
+    if lib.lib_type not in ("SHARED", "MODULE"):
+        return []
+    symbol = lib.properties.get("DEFINE_SYMBOL")
+    if symbol is None:
+        symbol = make_c_identifier(f"{lib.name}_EXPORTS")
+    return [symbol] if symbol else []
 
 
 def _compile_definition_flags(
@@ -3534,10 +3548,14 @@ def generate_ninja(
                 lib_compile_flags.extend(_compile_option_flags(ctx, option, lib.name))
             # What depends on the language is added for each source.
             lib_language_dependent = _LanguageDependent()
-            for definition in [
-                *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
-                *lib.compile_definitions,
-            ]:
+            # Once, also if the project defines the symbol itself
+            for definition in dict.fromkeys(
+                [
+                    *_export_macro(lib),
+                    *_collect_directory_property_chain(target_dir, "COMPILE_DEFINITIONS"),
+                    *lib.compile_definitions,
+                ]
+            ):
                 lib_compile_flags.extend(
                     _compile_definition_flags(
                         ctx, definition, lib.name, language_dependent=lib_language_dependent.definitions

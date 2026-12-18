@@ -355,7 +355,9 @@ def test_visibility_extensions_and_linker_language(tmp_path: Path) -> None:
 
     configure(tmp_path, "build")
 
-    lines = (tmp_path / "build.ninja").read_text().splitlines()
+    # Without the line breaks of long flags
+    ninja = (tmp_path / "build.ninja").read_text().replace(" $\n    ", " ")
+    lines = ninja.splitlines()
     c_flags = lines[next(i for i, l in enumerate(lines) if "foo.c" in l) + 1]
     cxx_flags = lines[next(i for i, l in enumerate(lines) if "bar.cpp" in l) + 1]
     assert "-std=gnu++14" in cxx_flags

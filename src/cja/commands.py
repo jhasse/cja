@@ -5402,7 +5402,7 @@ def handle_configure_file(
     write_if_changed(dst, content)
 
 
-def _make_c_identifier(value: str) -> str:
+def make_c_identifier(value: str) -> str:
     """Mirror CMake string(MAKE_C_IDENTIFIER)."""
     result = re.sub(r"[^a-zA-Z0-9_]", "_", value)
     if result and result[0].isdigit():
@@ -5539,28 +5539,28 @@ def handle_generate_export_header(
     )
     if "EXPORT_MACRO_NAME" in parsed:
         export_macro_name = f"{prefix_name}{export_macro_name}"
-    export_macro_name = _make_c_identifier(export_macro_name)
+    export_macro_name = make_c_identifier(export_macro_name)
 
     no_export_macro_name = str(
         parsed.get("NO_EXPORT_MACRO_NAME", f"{prefix_name}{base_upper}_NO_EXPORT")
     )
     if "NO_EXPORT_MACRO_NAME" in parsed:
         no_export_macro_name = f"{prefix_name}{no_export_macro_name}"
-    no_export_macro_name = _make_c_identifier(no_export_macro_name)
+    no_export_macro_name = make_c_identifier(no_export_macro_name)
 
     deprecated_macro_name = str(
         parsed.get("DEPRECATED_MACRO_NAME", f"{prefix_name}{base_upper}_DEPRECATED")
     )
     if "DEPRECATED_MACRO_NAME" in parsed:
         deprecated_macro_name = f"{prefix_name}{deprecated_macro_name}"
-    deprecated_macro_name = _make_c_identifier(deprecated_macro_name)
+    deprecated_macro_name = make_c_identifier(deprecated_macro_name)
 
     static_define = str(
         parsed.get("STATIC_DEFINE", f"{prefix_name}{base_upper}_STATIC_DEFINE")
     )
     if "STATIC_DEFINE" in parsed:
         static_define = f"{prefix_name}{static_define}"
-    static_define = _make_c_identifier(static_define)
+    static_define = make_c_identifier(static_define)
 
     no_deprecated_macro_name = str(
         parsed.get(
@@ -5569,7 +5569,7 @@ def handle_generate_export_header(
     )
     if "NO_DEPRECATED_MACRO_NAME" in parsed:
         no_deprecated_macro_name = f"{prefix_name}{no_deprecated_macro_name}"
-    no_deprecated_macro_name = _make_c_identifier(no_deprecated_macro_name)
+    no_deprecated_macro_name = make_c_identifier(no_deprecated_macro_name)
 
     include_guard_name = str(
         parsed.get("INCLUDE_GUARD_NAME", f"{export_macro_name}_H")
@@ -5588,7 +5588,7 @@ def handle_generate_export_header(
     export_import_condition = lib.properties.get("DEFINE_SYMBOL", "")
     if not export_import_condition:
         export_import_condition = f"{target_name}_EXPORTS"
-    export_import_condition = _make_c_identifier(export_import_condition)
+    export_import_condition = make_c_identifier(export_import_condition)
 
     define_export = ""
     define_import = ""
