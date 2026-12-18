@@ -2746,8 +2746,9 @@ def generate_ninja(
                 if not lib:
                     imported = ctx.imported_targets.get(name)
                     return list(imported.link_targets) if imported else []
-                # For static libraries, even private dependencies propagate to the consumer
-                if lib.lib_type == "STATIC":
+                # Like in CMake, what links a static or an object library
+                # also links its private dependencies.
+                if lib.lib_type in ("STATIC", "OBJECT"):
                     names = lib.link_libraries + lib.public_link_libraries
                 else:
                     names = lib.public_link_libraries
