@@ -737,11 +737,14 @@ def cmd_command_mode(args: list[str]) -> int:
                 return 1
             dest = sources[index + 1]
             del sources[index : index + 2]
+        # Like in CMake, only a single file can be copied to another file.
+        to_directory = dest is not None
         if dest is None:
             dest = sources.pop()
-        elif not Path(dest).is_dir():
+            to_directory = len(sources) > 1
+        if to_directory and not Path(dest).is_dir():
             print(
-                f'{error_label} Target (for copy command) "{dest}" is not a directory.',
+                f'{error_label} Target (for {cmd} command) "{dest}" is not a directory.',
                 file=sys.stderr,
             )
             return 1
@@ -758,6 +761,8 @@ def cmd_command_mode(args: list[str]) -> int:
                 and target.read_bytes() == src_path.read_bytes()
             ):
                 continue
+            # Like in CMake, the directory of the file to copy to is created.
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(str(src_path), str(target))
         return 0
     else:

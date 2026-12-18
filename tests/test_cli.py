@@ -586,7 +586,26 @@ def test_cli_copy_to_directory_errors(tmp_path: Path, args: list[str], error: st
     assert [path.name for path in tmp_path.iterdir()] == ["a.txt"]
 
 
-PRINT_FOO = [sys.executable, "-c", "import os; print(os.environ.get('FOO', 'unset'))"]
+@pytest.mark.parametrize("command", ["copy", "copy_if_different"])
+def test_cli_copy_creates_directory(tmp_path: Path, command: str) -> None:
+    """Like in CMake, the directory of the file to copy to is created, but
+    several files are only copied to a directory there already is."""
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text(name)
+
+    result = _cja(tmp_path, "-E", command, "a.txt", "new/nested/out.txt")
+    assert (result.returncode, result.stderr) == (0, "")
+    assert (tmp_path / "new" / "nested" / "out.txt").read_text() == "a.txt"
+
+    result = _cja(tmp_path, "-E", command, "a.txt", "b.txt", "missing/dir")
+    assert result.returncode == 1
+    assert result.stderr == (
+        f'error: Target (for {command} command) "missing/dir" is not a directory.\n'
+    )
+    assert not (tmp_path / "missing").exists()
+
+
+PRINT_FOO =[sys.executable, "-c", "import os; print(os.environ.get('FOO', 'unset'))"]
 
 
 def _env(tmp_path: Path, *args: str, foo: str | None = None) -> subprocess.CompletedProcess[str]:
