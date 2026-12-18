@@ -28,15 +28,16 @@ def _inputs(ninja: str, target: str) -> list[str]:
 
 
 def _static(name: str) -> str:
-    return f"{name}.lib" if platform.system() == "Windows" else f"lib{name}.a"
+    return f"lib{name}{'.lib' if platform.system() == 'Windows' else '.a'}"
 
 
-def _cflags(ninja: str, obj: str) -> str:
-    """The flags that an object is compiled with."""
+def _definitions(ninja: str, obj: str) -> list[str]:
+    """The definitions that an object is compiled with."""
     edge = re.search(
         rf"^build \$builddir/{re.escape(obj)}: .*\n  cflags = (.*)$", ninja, re.MULTILINE
     )
-    return edge.group(1) if edge else ""
+    flags = edge.group(1).split() if edge else []
+    return [flag for flag in flags if flag.startswith("-D")]
 
 
 def test_private_dependency_of_an_object_library(tmp_path: Path) -> None:
@@ -61,8 +62,11 @@ def test_private_dependency_of_an_object_library(tmp_path: Path) -> None:
         _static("public"),
     ]
     # Only the PUBLIC one is used for compiling.
-    assert _cflags(ninja, "objects_objects.o") == "-DPRIVATE_DEFINED -DPUBLIC_DEFINED"
-    assert _cflags(ninja, "app_main.o") == "-DPUBLIC_DEFINED"
+    assert _definitions(ninja, "objects_objects.o") == [
+        "-DPRIVATE_DEFINED",
+        "-DPUBLIC_DEFINED",
+    ]
+    assert _definitions(ninja, "app_main.o") == ["-DPUBLIC_DEFINED"]
 
 
 def test_objects_of_a_linked_object_library(tmp_path: Path) -> None:
@@ -99,7 +103,7 @@ def test_objects_of_a_linked_object_library(tmp_path: Path) -> None:
     ]
     assert _inputs(ninja, "with_more") == ["with_more_main.o", "more_more.o", needed]
     assert _inputs(ninja, "with_interface") == ["with_interface_main.o", needed]
-    assert _cflags(ninja, "with_interface_main.o") == "-DOBJECTS"
+    assert _definitions(ninja, "with_interface_main.o") == ["-DOBJECTS"]
 
     # They are in the library that links them.
     assert _inputs(ninja, "static") == ["static_static.o", "objects_objects.o"]

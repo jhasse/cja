@@ -433,7 +433,7 @@ def test_install_components(tmp_path: Path) -> None:
             for path in _install_edges(tmp_path / "build.ninja", target)
         )
 
-    archive = f"lib/{'foo.lib' if platform.system() == 'Windows' else 'libfoo.a'}"
+    archive = f"lib/libfoo{LIB_EXT}"
     app = f"bin/app{EXE_EXT}"
     assert installed("install") == [app, "share/a.txt", "share/b.txt", "share/d.txt"]
     assert installed("install/dev") == [archive, "share/b.txt", "share/dir/e.txt"]
