@@ -1903,8 +1903,8 @@ def generate_ninja(
         library_objects: dict[str, list[str]] = {}
         # The libraries each target has the objects of among its sources
         target_object_sources: dict[str, list[str]] = {}
-        # Static libraries with such sources: (library, output, objects,
-        # order-only dependencies)
+        # Static libraries with such sources, or that link object libraries:
+        # (library, output, objects, order-only dependencies)
         static_archives: list[tuple[Library, str, list[str], list[str]]] = []
         # Shared/module libraries to link: (library, output, rule, objects,
         # order-only dependencies, MSVC runtime flag)
@@ -2873,13 +2873,30 @@ def generate_ninja(
             ):
                 link_depends.append(node)
 
+        def _linked_objects(target: Library | Executable) -> list[str]:
+            """The objects of the object libraries that a target links, to
+            archive or link along with its own. Only once all libraries have
+            been generated, as the ones it links can be defined after it.
+
+            Like in CMake, that's only the ones it links itself: an object
+            library that's linked by what it links is like an interface
+            library, so its objects are where that put them.
+            """
+            objects: list[str] = []
+            for name in link_items(target.name, target.link_libraries):
+                library = ctx.get_library(name)
+                if library is not None:
+                    objects.extend(object_lib_objects.get(library.name, []))
+            return list(dict.fromkeys(objects))
+
         def link_libraries_inputs_and_flags(
             target: Library | Executable, expanded_link_libraries: list[str]
         ) -> tuple[list[str], list[str], list[str]]:
             """Link inputs (archives, objects) and flags for linking a target
             against its (ordered) link libraries, and the files of imported
             libraries among the flags that it depends on."""
-            link_inputs: list[str] = []
+            # Like in CMake, before the libraries
+            link_inputs = _linked_objects(target)
             link_flags: list[str] = []
             link_depends: list[str] = []
 
@@ -2929,10 +2946,11 @@ def generate_ninja(
                     if libname:
                         link_flags.append(f"-l{libname}")
                     continue
-                if lib_name in object_lib_objects:
-                    # Object library: add object files directly
-                    link_inputs.extend(object_lib_objects[lib_name])
-                elif linked_lib and linked_lib.imported:
+                if linked_lib and linked_lib.lib_type == "OBJECT":
+                    # Its objects are among the inputs if the target links it
+                    # itself, see _linked_objects().
+                    continue
+                if linked_lib and linked_lib.imported:
                     _link_imported_library(linked_lib, link_flags, link_depends)
                 elif lib_name in built_target_files:
                     # Like CMake, the file of a target among the libraries,
@@ -3765,9 +3783,15 @@ def generate_ninja(
                 # Create static library archive
                 lib_name = target_files[lib.name]
                 register_output(lib_name, lib.defined_file, lib.defined_line)
-                if target_object_sources[lib.name]:
+                if target_object_sources[lib.name] or any(
+                    linked is not None and linked.lib_type == "OBJECT"
+                    for linked in map(
+                        ctx.get_library, link_items(lib.name, lib.link_libraries)
+                    )
+                ):
                     # Archived once the objects of all libraries are known, as
-                    # the ones it has among its sources can be defined later.
+                    # the ones it has among its sources or links can be
+                    # defined later.
                     static_archives.append(
                         (lib, lib_name, objects, lib_dep_order_only)
                     )
@@ -3800,7 +3824,11 @@ def generate_ninja(
                 lib_outputs[lib.name] = lib_outputs[lib.alias_for]
 
         for lib, lib_name, objects, order_only in static_archives:
-            objects = [*objects, *_target_objects(lib)]
+            objects = list(
+                dict.fromkeys(
+                    [*objects, *_target_objects(lib), *_linked_objects(lib)]
+                )
+            )
             n.build(
                 lib_name,
                 "ar",

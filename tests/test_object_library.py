@@ -19,7 +19,7 @@ def _configure(source_dir: Path, cmake: str) -> str:
 def _inputs(ninja: str, target: str) -> list[str]:
     """What a target is linked or archived from, without directories."""
     edge = re.search(
-        rf"^build \$builddir/(?:lib)?{re.escape(target)}(?:\.\w+)?: \w+ (.*)$",
+        rf"^build \$builddir/(?:lib)?{re.escape(target)}(?:\.\w+)?(?: \|[^:]*)?: \w+ (.*)$",
         ninja,
         re.MULTILINE,
     )
@@ -63,3 +63,75 @@ def test_private_dependency_of_an_object_library(tmp_path: Path) -> None:
     # Only the PUBLIC one is used for compiling.
     assert _cflags(ninja, "objects_objects.o") == "-DPRIVATE_DEFINED -DPUBLIC_DEFINED"
     assert _cflags(ninja, "app_main.o") == "-DPUBLIC_DEFINED"
+
+
+def test_objects_of_a_linked_object_library(tmp_path: Path) -> None:
+    """Like in CMake, a target has the objects of the object libraries that it
+    links itself. One that's linked by what it links is like an interface
+    library: only what that needs is linked, too."""
+    ninja = _configure(
+        tmp_path,
+        "add_library(needed STATIC needed.c)\n"
+        "add_library(objects OBJECT objects.c)\n"
+        "target_compile_definitions(objects PUBLIC OBJECTS)\n"
+        "target_link_libraries(objects PUBLIC needed)\n"
+        "add_library(more OBJECT more.c)\n"
+        "target_link_libraries(more PUBLIC objects)\n"
+        "add_library(interface INTERFACE)\n"
+        "target_link_libraries(interface INTERFACE objects)\n"
+        "add_library(static STATIC static.c)\n"
+        "target_link_libraries(static PRIVATE objects)\n"
+        "add_library(shared SHARED shared.c)\n"
+        "target_link_libraries(shared PUBLIC objects)\n"
+        "foreach(name objects more interface static shared)\n"
+        "  add_executable(with_${name} main.c)\n"
+        "  target_link_libraries(with_${name} PRIVATE ${name})\n"
+        "endforeach()\n"
+        "add_executable(with_both main.c)\n"
+        "target_link_libraries(with_both PRIVATE static objects)\n",
+    )
+    needed = _static("needed")
+
+    assert _inputs(ninja, "with_objects") == [
+        "with_objects_main.o",
+        "objects_objects.o",
+        needed,
+    ]
+    assert _inputs(ninja, "with_more") == ["with_more_main.o", "more_more.o", needed]
+    assert _inputs(ninja, "with_interface") == ["with_interface_main.o", needed]
+    assert _cflags(ninja, "with_interface_main.o") == "-DOBJECTS"
+
+    # They are in the library that links them.
+    assert _inputs(ninja, "static") == ["static_static.o", "objects_objects.o"]
+    assert _inputs(ninja, "with_static") == [
+        "with_static_main.o",
+        _static("static"),
+        needed,
+    ]
+    assert _inputs(ninja, "shared") == ["shared_shared.o", "objects_objects.o", needed]
+    with_shared = _inputs(ninja, "with_shared")
+    assert "objects_objects.o" not in with_shared and needed in with_shared
+
+    # Before the libraries
+    assert _inputs(ninja, "with_both") == [
+        "with_both_main.o",
+        "objects_objects.o",
+        _static("static"),
+        needed,
+    ]
+
+
+def test_static_library_of_an_object_library_defined_later(tmp_path: Path) -> None:
+    """A static library is archived with the objects of the object libraries
+    that it links, but not with the ones of the libraries that it links."""
+    ninja = _configure(
+        tmp_path,
+        "add_library(static STATIC static.c)\n"
+        "target_link_libraries(static PRIVATE later)\n"
+        "add_library(outer STATIC outer.c)\n"
+        "target_link_libraries(outer PUBLIC static)\n"
+        "add_library(later OBJECT later.c)\n",
+    )
+
+    assert _inputs(ninja, "static") == ["static_static.o", "later_later.o"]
+    assert _inputs(ninja, "outer") == ["outer_outer.o"]
