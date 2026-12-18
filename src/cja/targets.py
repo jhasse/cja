@@ -202,6 +202,11 @@ class InstallTarget:
     export: str = ""
     # The source directory that the command is in
     directory: Path | None = None
+    # Of all kinds of files, unless ``components`` has one for the kind
+    component: str = "Unspecified"
+    components: dict[str, str] = field(default_factory=dict)
+    # The kinds of files that only their component installs
+    exclude_from_all: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -214,6 +219,9 @@ class InstallFiles:
     programs: bool = False
     optional: bool = False
     directory: Path | None = None
+    component: str = "Unspecified"
+    # Only the component installs it
+    exclude_from_all: bool = False
 
 
 @dataclass
@@ -228,6 +236,9 @@ class InstallDirectory:
     patterns: list[tuple[str, bool, bool]] = field(default_factory=list)
     optional: bool = False
     directory: Path | None = None
+    component: str = "Unspecified"
+    # Only the component installs it
+    exclude_from_all: bool = False
 
 
 @dataclass
@@ -239,6 +250,9 @@ class InstallExport:
     namespace: str = ""
     file: str = ""
     directory: Path | None = None
+    component: str = "Unspecified"
+    # Only the component installs it
+    exclude_from_all: bool = False
 
 
 # Target properties that are stored in fields of Library and Executable instead

@@ -277,6 +277,9 @@ def cmd_install_directory(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="cja --install", allow_abbrev=False)
     parser.add_argument("build_dir", metavar="DIR", help="Build directory")
     parser.add_argument(
+        "--component", metavar="COMP", help="Only install this component"
+    )
+    parser.add_argument(
         "-j", "--parallel", metavar="JOBS", help="Number of parallel jobs"
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Show all commands")
@@ -295,9 +298,10 @@ def cmd_install_directory(argv: list[str]) -> int:
     if command is None:
         return 1
     ninja, source_dir = command
+    target = "install" if args.component is None else f"install/{args.component}"
     # Like in CMake, it's fine if nothing is installed: there's no target then.
     query = subprocess.run(
-        [*ninja, "-t", "query", "install"],
+        [*ninja, "-t", "query", target],
         cwd=source_dir,
         capture_output=True,
         check=False,
@@ -310,7 +314,7 @@ def cmd_install_directory(argv: list[str]) -> int:
         ninja.append("-v")
     sys.stdout.flush()
     sys.stderr.flush()
-    return subprocess.run([*ninja, "install"], cwd=source_dir, check=False).returncode
+    return subprocess.run([*ninja, target], cwd=source_dir, check=False).returncode
 
 
 def cmd_test(args: argparse.Namespace) -> int:

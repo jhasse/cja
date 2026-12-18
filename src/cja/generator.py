@@ -34,6 +34,7 @@ from .install import (
     export_files,
     install_path,
     is_installed,
+    target_component,
     target_destination,
     target_kind,
 )
@@ -4496,10 +4497,26 @@ def generate_ninja(
         if ctx.install_targets or ctx.installs:
             # What's installed where; like in CMake, the last one counts.
             installed: dict[str, tuple[str, bool]] = {}
+            # The targets that install it: the one of its component, and
+            # install itself unless it's EXCLUDE_FROM_ALL
+            installed_by: dict[str, list[str]] = {}
 
             def _source_node(path: str) -> str:
                 node = _file_node(path)
                 return make_relative(path, ctx.source_dir) if node == path else node
+
+            def _install_file(
+                path: str, source: str, program: bool, component: tuple[str, bool]
+            ) -> None:
+                # Several components can install the same file, but there's
+                # only one file to install for a path.
+                if installed.get(path) != (source, program):
+                    installed[path] = (source, program)
+                    installed_by[path] = []
+                name, exclude_from_all = component
+                for phony in (f"install/{name}", "" if exclude_from_all else "install"):
+                    if phony and phony not in installed_by[path]:
+                        installed_by[path].append(phony)
 
             exported: dict[str, list[ExportedTarget]] = {}
             for target_rule in ctx.install_targets:
@@ -4523,11 +4540,14 @@ def generate_ninja(
                         if kind and source
                         else None
                     )
-                    if destination is not None and source:
+                    if destination is not None and kind and source:
                         file_name = PurePath(source).name
-                        installed[
-                            f"{install_path(ctx, destination)}/{file_name}"
-                        ] = (source, False)
+                        _install_file(
+                            f"{install_path(ctx, destination)}/{file_name}",
+                            source,
+                            False,
+                            target_component(target_rule, kind),
+                        )
                         entry.location = to_posix_path(
                             os.path.normpath(f"{destination}/{file_name}")
                         )
@@ -4551,6 +4571,7 @@ def generate_ninja(
                 if not is_installed(ctx, install):
                     continue
                 directory = install_path(ctx, install.destination)
+                component = (install.component, install.exclude_from_all)
                 if isinstance(install, InstallFiles):
                     for file in install.files:
                         file = strip_generator_expressions(
@@ -4566,15 +4587,19 @@ def generate_ninja(
                         ):
                             continue
                         name = install.rename or PurePath(file).name
-                        installed[f"{directory}/{name}"] = (
+                        _install_file(
+                            f"{directory}/{name}",
                             _source_node(file),
                             install.programs,
+                            component,
                         )
                 elif isinstance(install, InstallDirectory):
                     for file, relative in directory_files(install):
-                        installed[f"{directory}/{relative}"] = (
+                        _install_file(
+                            f"{directory}/{relative}",
                             _source_node(file),
                             False,
+                            component,
                         )
                 else:
                     export_targets = exported.get(install.name)
@@ -4599,9 +4624,11 @@ def generate_ninja(
                             f"{warning_label} {message}", file=sys.stderr
                         ),
                     ):
-                        installed[f"{directory}/{export_file.name}"] = (
+                        _install_file(
+                            f"{directory}/{export_file.name}",
                             _file_node(to_posix_path(export_file)),
                             False,
+                            component,
                         )
 
             if platform.system() == "Windows":
@@ -4633,7 +4660,7 @@ def generate_ninja(
                 )
             n.newline()
 
-            install_nodes: list[str] = []
+            install_nodes: dict[str, list[str]] = {"install": []}
             for installed_path, (source, program) in installed.items():
                 node = _source_node(installed_path)
                 register_output(node, None, 0)
@@ -4649,10 +4676,13 @@ def generate_ninja(
                         )
                     },
                 )
-                install_nodes.append(node)
+                for phony in installed_by[installed_path]:
+                    install_nodes.setdefault(phony, []).append(node)
 
             n.newline()
-            n.build("install", "phony", install_nodes)
+            # install, and install/<component> for cja --install --component
+            for phony, nodes in install_nodes.items():
+                n.build(phony, "phony", nodes)
             n.newline()
 
         # Write cja.json with run executable info, removing a stale one first

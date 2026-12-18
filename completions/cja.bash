@@ -75,9 +75,13 @@ _comp_cmd_cja()
                 if ((i == 1)); then
                     if ((cword == 2)); then
                         _filedir -d
-                    elif [[ $cur == -* ]]; then
-                        COMPREPLY=($(compgen -W "--help --parallel --verbose" \
+                    elif [[ $prev == --component ]]; then
+                        COMPREPLY=($(compgen -W "$(_comp_cmd_cja__targets \
+                            "${words[2]%/}.ninja" | sed -n 's|^install/||p')" \
                             -- "$cur"))
+                    elif [[ $cur == -* ]]; then
+                        COMPREPLY=($(compgen -W "--help --component --parallel
+                            --verbose" -- "$cur"))
                     fi
                     return
                 fi

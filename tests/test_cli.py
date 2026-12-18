@@ -1183,18 +1183,30 @@ def test_install_directory(
 
     # What's installed is built first.
     cmakelists.write_text(
-        project + "install(FILES ${CMAKE_CURRENT_BINARY_DIR}/value.txt DESTINATION share)\n"
+        project
+        + "install(FILES ${CMAKE_CURRENT_BINARY_DIR}/value.txt DESTINATION share)\n"
+        + "install(FILES CMakeLists.txt DESTINATION share COMPONENT dev EXCLUDE_FROM_ALL)\n"
     )
     configure_again()
     result = install("--config", "Debug", "-j", "2", "-v")
     assert result.returncode == 0, result.stdout + result.stderr
     installed = root / "out" / "build" / "install" / "share" / "value.txt"
+    of_component = installed.with_name("CMakeLists.txt")
     assert installed.read_text().strip() == "a"
+    assert not of_component.exists()
     # The commands, with -v
     assert "value.txt" in result.stdout
 
-    # Rather not at all than somewhere else than asked
+    # Only a component, with what's EXCLUDE_FROM_ALL. Like in CMake, it's fine
+    # if there's no such component.
     installed.unlink()
+    result = install("--component", "dev")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert of_component.exists() and not installed.exists()
+    result = install("--component", "missing")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+    # Rather not at all than somewhere else than asked
     result = install("--prefix", "elsewhere")
     assert result.returncode == 2
     assert "--prefix isn't supported" in result.stderr

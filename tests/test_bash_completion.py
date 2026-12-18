@@ -89,6 +89,15 @@ def test_cmake_options(tmp_path: Path) -> None:
     assert "calculator" in "".join(complete("cja --build build --target ", tmp_path))
     assert complete("cja --install b", tmp_path) == ["build"]
     assert complete("cja --install build --p", tmp_path) == ["--parallel"]
+    assert complete("cja --install build --component ", tmp_path) == []
+    cmakelists = tmp_path / "CMakeLists.txt"
+    cmakelists.write_text(
+        cmakelists.read_text()
+        + "install(TARGETS calculator COMPONENT tools)\n"
+        + "install(FILES CMakeLists.txt DESTINATION share COMPONENT sources)\n"
+    )
+    configure(tmp_path, "build")
+    assert complete("cja --install build --component ", tmp_path) == ["sources", "tools"]
 
 
 def test_script_mode(tmp_path: Path) -> None:

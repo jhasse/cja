@@ -37,8 +37,9 @@ uv tool install cja
   (`FIXTURES_SETUP`, `FIXTURES_REQUIRED`, `FIXTURES_CLEANUP`) become dependencies between the test targets, so unlike
   CTest a cleanup test doesn't run when a test requiring its fixture fails.
 * Instead of the scripts that `cmake --install` runs, cja generates a phony `install` target that copies what
-  `install()` lists. `CMAKE_INSTALL_PREFIX` is `_builddir_/install` by default, and it's set when configuring: there is
-  no `--prefix` or `DESTDIR` for the installation.
+  `install()` lists, and an `install/<component>` target for each of its components. `CMAKE_INSTALL_PREFIX` is
+  `_builddir_/install` by default, and it's set when configuring: there is no `--prefix` or `DESTDIR` for the
+  installation.
 * `ExternalProject_Add()` uses cja itself for projects with a `CMakeLists.txt`, so CMake isn't needed for them either.
   Its `CMAKE_COMMAND` option can be set to `cmake` for a project that cja doesn't support. What's linked to a library in
   `BUILD_BYPRODUCTS` is always linked again after the steps of an external project ran. For a `GIT_REPOSITORY` that's
@@ -91,8 +92,8 @@ cja --build bar --target install
 The Ninja file is `bar.ninja`, next to the build directory. Paths are only relative if the build directory is inside the
 source directory. Instead of running `ctest`, build the target `test`.
 
-`cja --install bar` builds the target `install` as well. So unlike `cmake --install`, it first builds what's installed
-if that's out of date, and it refuses `--prefix` and `DESTDIR`.
+`cja --install bar` builds the target `install` as well, or `install/<component>` with `--component`. So unlike
+`cmake --install`, it first builds what's installed if that's out of date, and it refuses `--prefix` and `DESTDIR`.
 
 ## Run Subcommand
 

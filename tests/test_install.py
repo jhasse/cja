@@ -18,12 +18,16 @@ NOT_WINDOWS = pytest.mark.skipif(
 )
 
 
-def _install_edges(ninja_file: Path) -> dict[str, tuple[str, str, str]]:
-    """What a ninja file installs: by the installed file its rule, the file
-    that's installed and the directory that's created for it."""
+def _install_edges(
+    ninja_file: Path, target: str = "install"
+) -> dict[str, tuple[str, str, str]]:
+    """What a target of a ninja file installs: by the installed file its rule,
+    the file that's installed and the directory that's created for it."""
     content = re.sub(r" \$\n +", " ", ninja_file.read_text())
     # The colon of a drive letter is escaped in the paths of a build statement.
     content = content.replace("$:", ":")
+    phony = re.search(rf"^build {re.escape(target)}: phony(.*)$", content, re.MULTILINE)
+    installed = phony.group(1).split() if phony else []
     return {
         match.group(1): (match.group(2), match.group(3), match.group(4))
         for match in re.finditer(
@@ -31,6 +35,7 @@ def _install_edges(ninja_file: Path) -> dict[str, tuple[str, str, str]]:
             content,
             re.MULTILINE,
         )
+        if match.group(1) in installed
     }
 
 
@@ -394,6 +399,49 @@ def test_install_files(tmp_path: Path) -> None:
             "build/install/include",
         ),
     }
+
+
+def test_install_components(tmp_path: Path) -> None:
+    """Like in CMake, there's a component for everything that's installed, and
+    only that one installs what's EXCLUDE_FROM_ALL."""
+    _write_project(
+        tmp_path,
+        "add_library(foo STATIC foo.c)\n"
+        "add_executable(app main.c)\n"
+        "install(TARGETS foo app COMPONENT dev\n"
+        "  RUNTIME COMPONENT tools\n"
+        "  ARCHIVE EXCLUDE_FROM_ALL)\n"
+        "install(FILES a.txt DESTINATION share)\n"
+        "install(FILES b.txt DESTINATION share COMPONENT dev)\n"
+        "install(PROGRAMS c.sh DESTINATION share COMPONENT extra EXCLUDE_FROM_ALL)\n"
+        "install(DIRECTORY dir DESTINATION share COMPONENT dev EXCLUDE_FROM_ALL)\n"
+        # The same file in another component
+        "install(FILES b.txt DESTINATION share COMPONENT tools)\n"
+        "set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME later)\n"
+        "install(FILES d.txt DESTINATION share)\n"
+        # Another file: the last one counts
+        "install(FILES a.txt DESTINATION share RENAME d.txt COMPONENT last)\n",
+    )
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "e.txt").touch()
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+
+    def installed(target: str) -> list[str]:
+        return sorted(
+            path.removeprefix("$builddir/install/")
+            for path in _install_edges(tmp_path / "build.ninja", target)
+        )
+
+    archive = f"lib/{'foo.lib' if platform.system() == 'Windows' else 'libfoo.a'}"
+    app = f"bin/app{EXE_EXT}"
+    assert installed("install") == [app, "share/a.txt", "share/b.txt", "share/d.txt"]
+    assert installed("install/dev") == [archive, "share/b.txt", "share/dir/e.txt"]
+    assert installed("install/tools") == [app, "share/b.txt"]
+    assert installed("install/Unspecified") == ["share/a.txt"]
+    assert installed("install/extra") == ["share/c.sh"]
+    assert installed("install/later") == []
+    assert installed("install/last") == ["share/d.txt"]
 
 
 def test_install_the_last_file_of_a_name(tmp_path: Path) -> None:

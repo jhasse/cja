@@ -230,6 +230,26 @@ def test_export_files_are_installed(tmp_path: Path) -> None:
         ) in ninja
 
 
+def test_export_files_of_a_component(tmp_path: Path) -> None:
+    """Like in CMake, an export that only its component installs still has
+    all of its targets, also the ones that are EXCLUDE_FROM_ALL."""
+    _write_project(
+        tmp_path,
+        "add_library(core STATIC foo.c)\n"
+        "install(TARGETS core EXPORT demo ARCHIVE DESTINATION lib EXCLUDE_FROM_ALL)\n"
+        "install(EXPORT demo DESTINATION cmake COMPONENT dev EXCLUDE_FROM_ALL)\n",
+    )
+
+    configure(tmp_path, "build", strict=True, quiet=True)
+    ninja = re.sub(r" \$\n +", " ", (tmp_path / "build.ninja").read_text())
+    assert "build install: phony\n" in ninja
+    assert (
+        "build install/dev: phony $builddir/install/cmake/demo.cmake"
+        " $builddir/install/cmake/demo-debug.cmake\n"
+    ) in ninja
+    assert "IMPORTED_LOCATION_DEBUG" in _export(tmp_path, "cmake", "demo-debug.cmake")
+
+
 def test_export_to_an_absolute_destination(tmp_path: Path) -> None:
     """Like in CMake, the prefix is the configured one then."""
     destination = (tmp_path / "prefix" / "cmake").as_posix()

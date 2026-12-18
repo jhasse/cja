@@ -85,6 +85,13 @@ def _for_this_build(ctx: BuildContext, configurations: list[str]) -> bool:
     return build_type in (configuration.upper() for configuration in configurations)
 
 
+def _default_component(ctx: BuildContext) -> str:
+    """Like in CMake, the component of what's installed without COMPONENT."""
+    return (
+        ctx.variables.get("CMAKE_INSTALL_DEFAULT_COMPONENT_NAME", "") or "Unspecified"
+    )
+
+
 def _type_directory(ctx: BuildContext, file_type: str) -> str:
     variable, default = _TYPE_DIRECTORIES.get(file_type, ("", ""))
     return ctx.variables.get(f"CMAKE_INSTALL_{variable}", "") or default
@@ -94,8 +101,8 @@ def parse_install(ctx: BuildContext, cmd: Command, args: list[str], strict: bool
     """Handle install(): TARGETS, FILES, PROGRAMS, DIRECTORY and EXPORT.
 
     The other forms are still ignored, and so is what the supported ones
-    don't install: file sets, headers and resources of targets, components,
-    permissions and name links.
+    don't install: file sets, headers and resources of targets, permissions
+    and name links.
     """
     if len(args) < 2:
         return
@@ -128,8 +135,11 @@ def _parse_targets(
 
     # The destination for all kinds of files, and the ones of a kind
     destinations: dict[str, str] = {}
+    components: dict[str, str] = {}
     includes: list[str] = []
+    # The kinds that this build doesn't install, and the ones of EXCLUDE_FROM_ALL
     excluded: set[str] = set()
+    exclude_from_all: set[str] = set()
     export = ""
     kind = ""
     while i < len(args):
@@ -159,8 +169,13 @@ def _parse_targets(
             if not _for_this_build(ctx, configurations):
                 excluded.add(kind)
         elif token == "EXCLUDE_FROM_ALL":
-            excluded.add(kind)
-        elif token in ("COMPONENT", "NAMELINK_COMPONENT") and i < len(args):
+            exclude_from_all.add(kind)
+        elif token == "COMPONENT" and i < len(args):
+            # Like in CMake, an empty one is none.
+            if args[i]:
+                components[kind] = args[i]
+            i += 1
+        elif token == "NAMELINK_COMPONENT" and i < len(args):
             i += 1
 
     if "" in excluded:
@@ -178,6 +193,13 @@ def _parse_targets(
             includes=[directory for directory in includes if directory],
             export=export,
             directory=ctx.current_source_dir,
+            component=components.pop("", "") or _default_component(ctx),
+            components=components,
+            exclude_from_all=(
+                {"ARCHIVE", "LIBRARY", "RUNTIME"}
+                if "" in exclude_from_all
+                else exclude_from_all
+            ),
         )
     )
 
@@ -200,7 +222,9 @@ def _parse_files(ctx: BuildContext, args: list[str]) -> None:
         i += 1
     destination = ""
     rename = ""
+    component = ""
     optional = False
+    exclude_from_all = False
     installed = True
     while i < len(args):
         token = args[i]
@@ -215,11 +239,12 @@ def _parse_files(ctx: BuildContext, args: list[str]) -> None:
             rename = args[i]
             i += 1
         elif token == "COMPONENT" and i < len(args):
+            component = args[i]
             i += 1
         elif token == "OPTIONAL":
             optional = True
         elif token == "EXCLUDE_FROM_ALL":
-            installed = False
+            exclude_from_all = True
         elif token == "CONFIGURATIONS":
             configurations: list[str] = []
             while i < len(args) and args[i] not in keywords:
@@ -243,6 +268,8 @@ def _parse_files(ctx: BuildContext, args: list[str]) -> None:
             programs=args[0] == "PROGRAMS",
             optional=optional,
             directory=ctx.current_source_dir,
+            component=component or _default_component(ctx),
+            exclude_from_all=exclude_from_all,
         )
     )
 
@@ -271,7 +298,10 @@ def _parse_directory(ctx: BuildContext, args: list[str]) -> None:
         directories.extend(split_unquoted_list_args(args[i]))
         i += 1
     rule = InstallDirectory(
-        directories=[], destination="", directory=ctx.current_source_dir
+        directories=[],
+        destination="",
+        directory=ctx.current_source_dir,
+        component=_default_component(ctx),
     )
     installed = True
     while i < len(args):
@@ -292,11 +322,12 @@ def _parse_directory(ctx: BuildContext, args: list[str]) -> None:
         elif token == "FILES_MATCHING":
             rule.files_matching = True
         elif token == "COMPONENT" and i < len(args):
+            rule.component = args[i] or rule.component
             i += 1
         elif token == "OPTIONAL":
             rule.optional = True
         elif token == "EXCLUDE_FROM_ALL":
-            installed = False
+            rule.exclude_from_all = True
         elif token == "CONFIGURATIONS":
             configurations: list[str] = []
             while i < len(args) and args[i] not in keywords:
@@ -320,7 +351,10 @@ def _parse_directory(ctx: BuildContext, args: list[str]) -> None:
 
 def _parse_export(ctx: BuildContext, args: list[str]) -> None:
     rule = InstallExport(
-        name=args[1], destination="", directory=ctx.current_source_dir
+        name=args[1],
+        destination="",
+        directory=ctx.current_source_dir,
+        component=_default_component(ctx),
     )
     installed = True
     keywords = {
@@ -348,10 +382,13 @@ def _parse_export(ctx: BuildContext, args: list[str]) -> None:
         elif token == "FILE" and i < len(args):
             rule.file = args[i]
             i += 1
-        elif token in ("COMPONENT", "CXX_MODULES_DIRECTORY") and i < len(args):
+        elif token == "COMPONENT" and i < len(args):
+            rule.component = args[i] or rule.component
+            i += 1
+        elif token == "CXX_MODULES_DIRECTORY" and i < len(args):
             i += 1
         elif token == "EXCLUDE_FROM_ALL":
-            installed = False
+            rule.exclude_from_all = True
         elif token == "CONFIGURATIONS":
             configurations: list[str] = []
             while i < len(args) and args[i] not in keywords:
@@ -371,6 +408,12 @@ def is_installed(
     return rule.directory is None or not ctx.directory_excluded_from_all(
         rule.directory
     )
+
+
+def target_component(rule: InstallTarget, kind: str) -> tuple[str, bool]:
+    """The component of a kind of file of an install(TARGETS), and whether
+    only that component installs it."""
+    return rule.components.get(kind, rule.component), kind in rule.exclude_from_all
 
 
 def install_prefix(ctx: BuildContext) -> str:
