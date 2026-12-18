@@ -87,6 +87,8 @@ def test_cmake_options(tmp_path: Path) -> None:
     assert complete("cja --build b", tmp_path) == ["build"]
     assert complete("cja --build build --t", tmp_path) == ["--target"]
     assert "calculator" in "".join(complete("cja --build build --target ", tmp_path))
+    assert complete("cja --install b", tmp_path) == ["build"]
+    assert complete("cja --install build --p", tmp_path) == ["--parallel"]
 
 
 def test_script_mode(tmp_path: Path) -> None:

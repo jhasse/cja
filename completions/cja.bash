@@ -70,6 +70,18 @@ _comp_cmd_cja()
                     return
                 fi
                 ;;
+            --install)
+                # --install DIR, and how to install from there
+                if ((i == 1)); then
+                    if ((cword == 2)); then
+                        _filedir -d
+                    elif [[ $cur == -* ]]; then
+                        COMPREPLY=($(compgen -W "--help --parallel --verbose" \
+                            -- "$cur"))
+                    fi
+                    return
+                fi
+                ;;
             -B | --build-dir)
                 build_dir=${words[i + 1]}
                 ((i++))
@@ -117,8 +129,8 @@ _comp_cmd_cja()
         local opts
         case $subcommand in
             "")
-                opts="--help --version -B --build-dir -C -D -G -S --build --trace
-                    --strict --quiet --release -E -P"
+                opts="--help --version -B --build-dir -C -D -G -S --build --install
+                    --trace --strict --quiet --release -E -P"
                 ;;
             build)
                 # -j, -k, -l, -n and -v are passed on to ninja

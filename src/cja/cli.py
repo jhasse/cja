@@ -211,6 +211,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     return _run_ninja(args, target=None)
 
 
+def _build_directory_ninja(directory: str) -> tuple[list[str], Path] | None:
+    """The ninja command for a configured build directory and where to run it,
+    or None, after an error, if cja didn't configure it."""
+    build_dir = _absolute_build_dir(directory)
+    source_dir = build_source_dir(build_dir)
+    if source_dir is None:
+        error_label = colored("error:", "red", attrs=["bold"])
+        print(f"{error_label} not configured with cja: {build_dir}", file=sys.stderr)
+        return None
+    # Like when configuring, so that the manifest has the same name as in
+    # itself and ninja keeps it up to date
+    with contextlib.suppress(ValueError):
+        build_dir = build_dir.relative_to(source_dir)
+    return ["ninja", "-f", manifest_name(to_posix_path(build_dir))], source_dir
+
+
 def cmd_build_directory(argv: list[str]) -> int:
     """Build a configured build directory, like cmake --build <dir>."""
     native_args: list[str] = []
@@ -233,17 +249,10 @@ def cmd_build_directory(argv: list[str]) -> int:
     parser.add_argument("--config", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    build_dir = _absolute_build_dir(args.build_dir)
-    source_dir = build_source_dir(build_dir)
-    if source_dir is None:
-        error_label = colored("error:", "red", attrs=["bold"])
-        print(f"{error_label} not configured with cja: {build_dir}", file=sys.stderr)
+    command = _build_directory_ninja(args.build_dir)
+    if command is None:
         return 1
-    # Like when configuring, so that the manifest has the same name as in
-    # itself and ninja keeps it up to date
-    with contextlib.suppress(ValueError):
-        build_dir = build_dir.relative_to(source_dir)
-    ninja = ["ninja", "-f", manifest_name(to_posix_path(build_dir))]
+    ninja, source_dir = command
     sys.stdout.flush()
     sys.stderr.flush()
     if args.clean_first or "clean" in args.target:
@@ -260,6 +269,48 @@ def cmd_build_directory(argv: list[str]) -> int:
     return subprocess.run(
         [*ninja, *native_args, *targets], cwd=source_dir, check=False
     ).returncode
+
+
+def cmd_install_directory(argv: list[str]) -> int:
+    """Install what a configured build directory installs, like cmake
+    --install <dir>, by building its install target."""
+    parser = argparse.ArgumentParser(prog="cja --install", allow_abbrev=False)
+    parser.add_argument("build_dir", metavar="DIR", help="Build directory")
+    parser.add_argument(
+        "-j", "--parallel", metavar="JOBS", help="Number of parallel jobs"
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show all commands")
+    # There's only the one that was configured
+    parser.add_argument("--config", help=argparse.SUPPRESS)
+    parser.add_argument("--prefix", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    # The paths of the install target are the ones of when it was configured.
+    # Installing somewhere else than asked would be worse than not at all.
+    if args.prefix is not None:
+        parser.error("--prefix isn't supported: set CMAKE_INSTALL_PREFIX when configuring")
+    if os.environ.get("DESTDIR"):
+        parser.error("DESTDIR isn't supported")
+
+    command = _build_directory_ninja(args.build_dir)
+    if command is None:
+        return 1
+    ninja, source_dir = command
+    # Like in CMake, it's fine if nothing is installed: there's no target then.
+    query = subprocess.run(
+        [*ninja, "-t", "query", "install"],
+        cwd=source_dir,
+        capture_output=True,
+        check=False,
+    )
+    if query.returncode != 0 and b"unknown target" in query.stderr:
+        return 0
+    if args.parallel:
+        ninja += ["-j", args.parallel]
+    if args.verbose:
+        ninja.append("-v")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return subprocess.run([*ninja, "install"], cwd=source_dir, check=False).returncode
 
 
 def cmd_test(args: argparse.Namespace) -> int:
@@ -922,12 +973,19 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
 
-    # It's handled before argparse, too: what follows are options of its own.
+    # They're handled before argparse, too: what follows are options of their own.
     parser.add_argument(
         "--build",
         dest="_build",
         metavar="DIR [ARG...]",
         help="Build a build directory, like cmake --build (see cja --build --help)",
+    )
+    parser.add_argument(
+        "--install",
+        dest="_install",
+        metavar="DIR [ARG...]",
+        help="Install what a build directory installs, like cmake --install "
+        "(see cja --install --help)",
     )
 
     parser.add_argument(
@@ -1043,9 +1101,11 @@ def main() -> int:
     # that the arguments after it are neither parsed as subcommands nor as
     # options: like in CMake, they're all for the command or the script.
     argv = sys.argv[1:]
-    if argv and argv[0] == "--build":
+    if argv and argv[0] in ("--build", "--install"):
         try:
-            return cmd_build_directory(argv[1:])
+            if argv[0] == "--build":
+                return cmd_build_directory(argv[1:])
+            return cmd_install_directory(argv[1:])
         except KeyboardInterrupt:
             return 130
     command_mode_args: list[str] | None = None

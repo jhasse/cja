@@ -1160,6 +1160,57 @@ def test_build_directory_options(custom_project: Path) -> None:
     assert "not configured with cja" in result.stderr
 
 
+def test_install_directory(
+    custom_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Install like cmake --install, where CMAKE_INSTALL_PREFIX was when
+    configuring."""
+    root = custom_project.parent
+    cmakelists = custom_project / "CMakeLists.txt"
+    project = cmakelists.read_text()
+
+    def install(*args: str) -> subprocess.CompletedProcess[str]:
+        return _cja(root, "--install", "out/build", *args)
+
+    def configure_again() -> None:
+        result = _cja(root, "-S", "source", "-B", "out/build", "-DVALUE=a")
+        assert result.returncode == 0, result.stderr
+
+    # Like in CMake, it's fine if there's nothing to install.
+    configure_again()
+    result = install()
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+
+    # What's installed is built first.
+    cmakelists.write_text(
+        project + "install(FILES ${CMAKE_CURRENT_BINARY_DIR}/value.txt DESTINATION share)\n"
+    )
+    configure_again()
+    result = install("--config", "Debug", "-j", "2", "-v")
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = root / "out" / "build" / "install" / "share" / "value.txt"
+    assert installed.read_text().strip() == "a"
+    # The commands, with -v
+    assert "value.txt" in result.stdout
+
+    # Rather not at all than somewhere else than asked
+    installed.unlink()
+    result = install("--prefix", "elsewhere")
+    assert result.returncode == 2
+    assert "--prefix isn't supported" in result.stderr
+    monkeypatch.setenv("DESTDIR", str(root / "stage"))
+    result = install()
+    assert result.returncode == 2
+    assert "DESTDIR isn't supported" in result.stderr
+    assert not installed.exists()
+    assert not (root / "elsewhere").exists() and not (root / "stage").exists()
+    monkeypatch.delenv("DESTDIR")
+
+    result = _cja(root, "--install", "source")
+    assert result.returncode == 1
+    assert "not configured with cja" in result.stderr
+
+
 def test_source_directory_errors(custom_project: Path) -> None:
     root = custom_project.parent
     result = _cja(root, "-S", "out", "-B", "build")
