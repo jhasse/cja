@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 from types import TracebackType
-from typing import Self
 
 from rich import filesize
 from rich.progress import (
@@ -47,7 +46,7 @@ class _Git:
         self._progress: Progress | None = None
         self._task = TaskID(0)
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> "_Git":  # noqa: PYI034 - Self needs Python 3.11
         return self
 
     def __exit__(

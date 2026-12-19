@@ -8,7 +8,6 @@ import sys
 import tarfile
 import urllib.request
 from pathlib import Path
-from typing import Self
 
 import pytest
 
@@ -37,7 +36,7 @@ class _FakeResponse:
         data, self._buf = self._buf[:size], self._buf[size:]
         return data
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> "_FakeResponse":  # noqa: PYI034 - Self needs Python 3.11
         self._buf = self._data
         return self
 
@@ -61,7 +60,7 @@ def test_fetchcontent_url(tmp_path: Path) -> None:
     with tarfile.open(tar_path, "w:gz") as tar:
         tar.add(lib_dir, arcname="mylib")
 
-    url = f"file://{tar_path.resolve()}"
+    url = tar_path.as_uri()
 
     ctx = BuildContext(source_dir=source_dir, build_dir=tmp_path / "build")
     # Like configure()
@@ -143,7 +142,7 @@ def test_fetchcontent_hash(tmp_path: Path) -> None:
     h.update(tar_path.read_bytes())
     sha256_hash = h.hexdigest()
 
-    url = f"file://{tar_path.resolve()}"
+    url = tar_path.as_uri()
     url_hash = f"SHA256={sha256_hash}"
 
     ctx = BuildContext(source_dir=source_dir, build_dir=tmp_path / "build")
@@ -175,7 +174,7 @@ def test_fetchcontent_wrong_hash(tmp_path: Path) -> None:
     with tarfile.open(tar_path, "w:gz") as tar:
         tar.add(lib_dir, arcname="mylib")
 
-    url = f"file://{tar_path.resolve()}"
+    url = tar_path.as_uri()
     url_hash = "SHA256=wronghash"
 
     ctx = BuildContext(source_dir=source_dir, build_dir=tmp_path / "build")
