@@ -620,12 +620,17 @@ class BuildContext:
 
     def custom_command_output(self, path: str, binary_dir: str | None = None) -> str:
         """How the output of a custom command is kept: relative to the build
-        directory if it's in there, and else to the top-level source directory.
+        directory if it's in there, and else as an absolute path, e.g. in the
+        source directory.
 
         Like in CMake, a relative path is about the current binary directory,
         or the given one.
         """
-        if not path.startswith("$") and not is_cmake_absolute_path(path):
+        if path.startswith("$"):
+            # Generator expressions that need the targets, see
+            # custom_command_outputs(): the generator evaluates them.
+            return self.resolve_path(path)
+        if not is_cmake_absolute_path(path):
             if binary_dir is None:
                 binary_dir = self.variables.get("CMAKE_CURRENT_BINARY_DIR")
             base = self._relative_to_build_dir(binary_dir) if binary_dir else "."
@@ -633,7 +638,9 @@ class BuildContext:
                 return posixpath.normpath(posixpath.join(base, path))
             path = to_posix_path(Path(str(binary_dir)) / path)
         relative = make_relative(path, self.build_dir)
-        return self.resolve_path(path) if relative == path else relative
+        if relative != path:
+            return relative
+        return resolve_cmake_path(path, self.current_source_dir)
 
     def custom_command_outputs(self, arg: str) -> list[str]:
         """The outputs that an argument of OUTPUT or BYPRODUCTS stands for,

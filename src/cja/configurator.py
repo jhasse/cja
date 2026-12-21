@@ -3570,15 +3570,6 @@ int main() {{
                         return str(p)
                     return str((base / p).resolve())
 
-                def _build_relative_or_source_relative(abs_path: str) -> str:
-                    """Return path for custom_command.outputs: relative to build_dir
-                    when under it (so the generator adds `$builddir/`), else relative
-                    to source_dir."""
-                    rel = make_relative(abs_path, ctx.build_dir)
-                    if rel != abs_path:
-                        return rel
-                    return make_relative(abs_path, ctx.source_dir)
-
                 input_abs = _absolute_against(flex_input, ctx.current_source_dir)
                 input_rel = make_relative(input_abs, ctx.source_dir)
 
@@ -3588,7 +3579,7 @@ int main() {{
                 # the rest of cja's path conventions.
                 output_abs = _absolute_against(flex_output, current_binary_dir)
                 output_var = make_relative(output_abs, ctx.source_dir)
-                output_cc = _build_relative_or_source_relative(output_abs)
+                output_cc = ctx.custom_command_output(output_abs)
 
                 flex_outputs_var = [output_var]
                 flex_outputs_cc = [output_cc]
@@ -3599,7 +3590,7 @@ int main() {{
                         flex_defines_file, current_binary_dir
                     )
                     header_var = make_relative(header_abs, ctx.source_dir)
-                    header_cc = _build_relative_or_source_relative(header_abs)
+                    header_cc = ctx.custom_command_output(header_abs)
                     flex_outputs_var.append(header_var)
                     flex_outputs_cc.append(header_cc)
 
@@ -3694,15 +3685,6 @@ int main() {{
                         return str(p)
                     return str((binary_dir / p).resolve())
 
-                def _bison_output_cc(abs_path: str) -> str:
-                    """Path for custom_command.outputs: relative to build_dir when
-                    under it (so the generator adds `$builddir/`), else relative to
-                    source_dir."""
-                    rel = make_relative(abs_path, ctx.build_dir)
-                    if rel != abs_path:
-                        return rel
-                    return make_relative(abs_path, ctx.source_dir)
-
                 # Per CMake's FindBISON: a relative BisonOutput is anchored to
                 # CMAKE_CURRENT_BINARY_DIR, and BISON_<Name>_OUTPUT_SOURCE /
                 # _OUTPUT_HEADER / _OUTPUTS reflect that full path.
@@ -3711,7 +3693,7 @@ int main() {{
 
                 output_abs = _bison_output_absolute(bison_output)
                 output_var = make_relative(output_abs, ctx.source_dir)
-                output_cc = _bison_output_cc(output_abs)
+                output_cc = ctx.custom_command_output(output_abs)
 
                 # Default header: replace source extension with .h/.hpp counterpart.
                 output_path = Path(bison_output)
@@ -3729,7 +3711,7 @@ int main() {{
 
                 header_abs = _bison_output_absolute(header_source)
                 header_var = make_relative(header_abs, ctx.source_dir)
-                header_cc = _bison_output_cc(header_abs)
+                header_cc = ctx.custom_command_output(header_abs)
 
                 bison_outputs_var = [output_var, header_var]
                 bison_outputs_cc = [output_cc, header_cc]
@@ -3739,7 +3721,7 @@ int main() {{
                 if bison_report_file:
                     report_abs = _bison_output_absolute(bison_report_file)
                     report_var = make_relative(report_abs, ctx.source_dir)
-                    report_cc = _bison_output_cc(report_abs)
+                    report_cc = ctx.custom_command_output(report_abs)
                     bison_outputs_var.append(report_var)
                     bison_outputs_cc.append(report_cc)
 

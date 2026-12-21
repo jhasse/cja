@@ -1924,6 +1924,8 @@ def generate_ninja(
         # order-only dependencies, MSVC runtime flag)
         shared_links: list[tuple[Library, str, str, list[str], list[str], str | None]] = []
         custom_command_outputs: set[str] = set()
+        # The ninja nodes of the outputs that aren't in the build directory
+        outputs_outside_build: set[str] = set()
 
         def _output_prefix(binary_dir: str) -> str:
             """Compute the Ninja output prefix for a target's binary directory."""
@@ -2429,7 +2431,14 @@ def generate_ninja(
                 # Evaluate generator expressions (e.g. $<$<BOOL:..>:/$<CONFIG>>)
                 # so they don't leak into build.ninja output paths.
                 o = _expand_genex(o)
-                if not Path(o).is_absolute():
+                if is_cmake_absolute_path(o):
+                    # Not in the build directory, see
+                    # BuildContext.custom_command_output(). As ninja runs in
+                    # the source directory, a file in there is named relative
+                    # to it, like where it's a source or a dependency.
+                    o = make_relative(o, ctx.source_dir)
+                    outputs_outside_build.add(o)
+                else:
                     custom_command_outputs.add(o)
                     o = f"$builddir/{o}"
                 nodes.append(o)
@@ -3230,7 +3239,11 @@ def generate_ninja(
             deps: list[str] = []
             for source in sources:
                 resolved, _ = _resolve_source(source, target)
-                if resolved.startswith("$builddir/") and resolved not in deps:
+                generated = (
+                    resolved.startswith("$builddir/")
+                    or resolved in outputs_outside_build
+                )
+                if generated and resolved not in deps:
                     deps.append(resolved)
             return deps
 

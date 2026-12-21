@@ -1602,3 +1602,42 @@ add_custom_target(files ALL DEPENDS abs.txt a.txt b.txt post.txt)
     assert "| $builddir/other_build/post.txt: custom_command" in ninja_content
     # The commands wrote what ninja expects of them
     assert "no work to do" in _ninja(tmp_path)
+
+
+def test_outputs_in_source_directory(tmp_path: Path) -> None:
+    """An output in the source directory is the file there: the targets and
+    the commands that name it wait for it, and it's made once."""
+    from cja.generator import configure
+
+    tmp_path = tmp_path.resolve()
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "main.c.in").write_text('#include "gen.h"\nint main(void) { return V; }\n')
+    (sub / "gen.h.in").write_text("#define V 0\n")
+    (sub / "CMakeLists.txt").write_text("""\
+set(dir ${CMAKE_CURRENT_SOURCE_DIR})
+add_custom_command(OUTPUT ${dir}/gen.h
+  COMMAND ${CMAKE_COMMAND} -E copy ${dir}/gen.h.in ${dir}/gen.h DEPENDS gen.h.in)
+add_custom_command(OUTPUT ${dir}/main.c
+  COMMAND ${CMAKE_COMMAND} -E copy ${dir}/main.c.in ${dir}/main.c DEPENDS main.c.in)
+add_executable(app main.c gen.h)
+add_custom_command(OUTPUT stamp.txt COMMAND ${CMAKE_COMMAND} -E touch stamp.txt
+  DEPENDS ${dir}/gen.h)
+add_custom_target(stamp ALL DEPENDS stamp.txt)
+get_source_file_property(location gen.h LOCATION)
+set(location ${location} PARENT_SCOPE)
+""")
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\nproject(custom C)\n"
+        "add_subdirectory(sub)\n"
+    )
+    ctx = configure(tmp_path, "build", strict=True)
+    _ninja(tmp_path)
+
+    assert ctx.variables["location"] == (sub / "gen.h").as_posix()
+    ninja_content = re.sub(r"\$\n +", "", (tmp_path / "build.ninja").read_text())
+    assert "build sub/gen.h: custom_command sub/gen.h.in\n" in ninja_content
+    assert "custom_command sub/gen.h\n" in ninja_content
+    assert "app.order: phony || sub/main.c sub/gen.h\n" in ninja_content
+    assert "cc sub/main.c ||" in ninja_content
+    assert "no work to do" in _ninja(tmp_path)

@@ -120,8 +120,10 @@ def test_bison_target_report_file() -> None:
 
 
 @pytest.mark.skipif(not has_bison(), reason="bison not found")
-def test_bison_target_end_to_end(tmp_path: Path) -> None:
-    """Verify a full configure/build cycle using BISON_TARGET."""
+@pytest.mark.parametrize("output_dir", ["BINARY", "SOURCE"])
+def test_bison_target_end_to_end(tmp_path: Path, output_dir: str) -> None:
+    """Verify a full configure/build cycle using BISON_TARGET, also with the
+    output in the source directory."""
     source_dir = tmp_path / "src"
     source_dir.mkdir()
     (source_dir / "parser.y").write_text(
@@ -143,7 +145,7 @@ def test_bison_target_end_to_end(tmp_path: Path) -> None:
         "project(bison_demo C)\n"
         "find_package(BISON REQUIRED)\n"
         "BISON_TARGET(MyParser parser.y "
-        "${CMAKE_CURRENT_BINARY_DIR}/parser.c)\n"
+        f"${{CMAKE_CURRENT_{output_dir}_DIR}}/parser.c)\n"
         "add_executable(demo ${BISON_MyParser_OUTPUT_SOURCE})\n"
     )
 
@@ -164,5 +166,14 @@ def test_bison_target_end_to_end(tmp_path: Path) -> None:
     assert result.returncode == 0, (
         f"ninja failed: stdout={result.stdout!r} stderr={result.stderr!r}"
     )
-    assert (source_dir / "build" / "parser.c").exists()
-    assert (source_dir / "build" / "parser.h").exists()
+    output_path = source_dir / "build" if output_dir == "BINARY" else source_dir
+    assert (output_path / "parser.c").exists()
+    assert (output_path / "parser.h").exists()
+    rebuild = subprocess.run(
+        [ninja, "-f", str(ninja_manifest)],
+        cwd=source_dir,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "no work to do" in rebuild.stdout
