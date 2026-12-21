@@ -2251,12 +2251,12 @@ def generate_ninja(
         ) -> list[str]:
             """The ninja nodes of a DEPENDS of a custom command or target.
 
-            A generator expression may stand for a list, or for nothing. Like
-            in CMake, a relative path that it evaluates to is about the
-            directories of the command, as one without is, see
-            BuildContext.custom_command_dependency().
+            Like in CMake, it's resolved once all targets are known: it names a
+            target, also one that's defined after the command, or else a file,
+            whose relative path is about the directories of the command, see
+            BuildContext.custom_command_dependency(). A generator expression
+            may stand for a list, or for nothing.
             """
-            has_genex = "$<" in dep
             nodes: list[str] = []
             for d in _expand_genex(dep).split(";"):
                 if not d:
@@ -2267,9 +2267,8 @@ def generate_ninja(
                 if relative != d:
                     d = f"$builddir/{relative}"
                 elif (
-                    has_genex
                     # $<TARGET_FILE:...> and the like evaluate to ninja nodes
-                    and d != "$builddir"
+                    d != "$builddir"
                     and not d.startswith("$builddir/")
                     and not ctx.is_dependency_target(d)
                 ):

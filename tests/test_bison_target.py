@@ -37,10 +37,11 @@ def test_bison_target_creates_custom_command() -> None:
     output_index = bison_argv.index("-o") + 1
     assert Path(bison_argv[output_index]).name == "parser.c"
     assert Path(bison_argv[-1]).name == "parser.y"
-    assert custom.depends == ["parser.y"]
+    # Like in CMake's FindBISON, it depends on the full path of the input
+    input_path = Path("parser.y").resolve().as_posix()
+    assert custom.depends == [input_path]
 
     assert ctx.variables["BISON_MyParser_DEFINED"] == "TRUE"
-    input_path = Path("parser.y").resolve().as_posix()
     assert ctx.variables["BISON_MyParser_INPUT"] == input_path
     # Like in CMake's FindBISON, the outputs are as they're given, which is
     # about the binary directory, where they're generated.

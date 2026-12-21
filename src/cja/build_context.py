@@ -133,6 +133,8 @@ class CustomCommand:
 
     outputs: list[str]
     commands: list[list[str]]
+    # As they're given, for the generator to resolve them, see
+    # BuildContext.custom_command_dependency()
     depends: list[str]
     main_dependency: str | None = None
     working_directory: str | None = None
@@ -145,12 +147,12 @@ class CustomCommand:
     # The DEPFILE that the commands write, with the files they depend on
     depfile: str | None = None
     # The directory the command was added in (its CMAKE_CURRENT_BINARY_DIR),
-    # which a relative depfile and the relative paths in it are about
+    # which a relative depfile and the relative paths in it are about, and
+    # the generated files among the depends
     binary_dir: str = ""
     # What ninja prints while the commands run, instead of the commands
     comment: str = ""
-    # Its CMAKE_CURRENT_SOURCE_DIR, for the dependencies with generator
-    # expressions, see BuildContext.custom_command_dependency()
+    # Its CMAKE_CURRENT_SOURCE_DIR, which the depends are about
     source_dir: Path | None = None
 
 
@@ -160,6 +162,7 @@ class CustomTarget:
 
     name: str
     commands: list[list[str]]
+    # As they're given, like the ones of a custom command
     depends: list[str]
     working_directory: str | None = None
     verbatim: bool = False
@@ -523,7 +526,7 @@ class BuildContext:
 
     def is_dependency_target(self, name: str) -> bool:
         """Whether a DEPENDS of a custom command or target names a target,
-        which is kept by its name for the generator to resolve."""
+        rather than a file."""
         return (
             self.get_executable(name) is not None
             or self.get_library(name) is not None
@@ -692,17 +695,13 @@ class BuildContext:
     def custom_command_dependency(
         self, path: str, source_dir: Path | None = None, binary_dir: str | None = None
     ) -> str:
-        """How a file that a custom command depends on is kept, see
-        custom_command_output().
+        """How the generator keeps a file that a custom command or target
+        depends on, see custom_command_output().
 
-        Like in CMake, a relative path is about the current source directory
-        if the file is there, and else about the current binary directory,
-        where it's usually generated. The generator resolves what a path with
-        generator expressions evaluates to, in the directories of the command,
-        so that one is kept as it is.
+        Like in CMake, a relative path is about the source directory of the
+        command if the file is there, and else about its binary directory,
+        where it's usually generated.
         """
-        if "$<" in path:
-            return path
         source_dir = source_dir or self.current_source_dir
         if not is_cmake_absolute_path(path) and not (source_dir / path).exists():
             return self.custom_command_output(path, binary_dir)

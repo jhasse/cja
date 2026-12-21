@@ -2975,15 +2975,11 @@ int main() {{
                             elif section == "COMMAND":
                                 command_list[-1].append(arg)
                             elif section == "DEPENDS":
-                                # Target names stay bare so the generator can
-                                # map them to built artifacts. File paths are
-                                # resolved relative to build/source as usual.
-                                if ctx.is_dependency_target(arg):
-                                    depends.append(arg)
-                                else:
-                                    depends.append(ctx.custom_command_dependency(arg))
+                                # Like in CMake, as it's given: the generator
+                                # resolves it, when all targets are known.
+                                depends.append(arg)
                             elif section == "MAIN_DEPENDENCY":
-                                main_dependency = ctx.custom_command_dependency(arg)
+                                main_dependency = arg
                             elif section == "WORKING_DIRECTORY":
                                 working_directory = arg
                             elif section == "DEPFILE":
@@ -3078,10 +3074,8 @@ int main() {{
                         elif ct_section == "COMMAND":
                             ct_commands[-1].append(arg)
                         elif ct_section == "DEPENDS":
-                            if ctx.is_dependency_target(arg):
-                                ct_depends.append(arg)
-                            else:
-                                ct_depends.append(ctx.custom_command_dependency(arg))
+                            # As it's given, like in add_custom_command()
+                            ct_depends.append(arg)
                         elif ct_section == "WORKING_DIRECTORY":
                             ct_working_directory = arg
                         elif ct_section == "COMMENT":
@@ -3613,12 +3607,14 @@ int main() {{
                             ctx.custom_command_output(p) for p in flex_outputs_abs
                         ],
                         commands=[flex_cmd],
-                        depends=[input_rel],
-                        main_dependency=input_rel,
+                        depends=[to_posix_path(input_abs)],
+                        main_dependency=to_posix_path(input_abs),
                         working_directory=None,
                         verbatim=False,
                         defined_file=ctx.current_list_file,
                         defined_line=cmd.line,
+                        binary_dir=to_posix_path(current_binary_dir),
+                        source_dir=ctx.current_source_dir,
                     )
                 )
 
@@ -3743,12 +3739,14 @@ int main() {{
                             ctx.custom_command_output(p) for p in bison_outputs_abs
                         ],
                         commands=[bison_cmd],
-                        depends=[input_rel],
-                        main_dependency=input_rel,
+                        depends=[to_posix_path(input_abs)],
+                        main_dependency=to_posix_path(input_abs),
                         working_directory=None,
                         verbatim=False,
                         defined_file=ctx.current_list_file,
                         defined_line=cmd.line,
+                        binary_dir=to_posix_path(bison_current_binary_dir),
+                        source_dir=ctx.current_source_dir,
                     )
                 )
 

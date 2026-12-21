@@ -39,13 +39,14 @@ def test_flex_target_creates_custom_command() -> None:
     # anchored to the build dir (CMAKE_CURRENT_BINARY_DIR), not the source dir.
     assert flex_argv[output_index] == "build/scanner.c"
     assert flex_argv[-1] == "scanner.l"
-    assert custom.depends == ["scanner.l"]
-    assert custom.main_dependency == "scanner.l"
+    # Like in CMake's FindFLEX, it depends on the full path of the input
+    input_path = Path("scanner.l").resolve().as_posix()
+    assert custom.depends == [input_path]
+    assert custom.main_dependency == input_path
 
     assert ctx.variables["FLEX_MyScanner_DEFINED"] == "TRUE"
     # Like in CMake's FindFLEX, these are full paths, so that they can be
     # used in other directories too, and FlexOutput is in the binary directory.
-    input_path = Path("scanner.l").resolve().as_posix()
     assert ctx.variables["FLEX_MyScanner_INPUT"] == input_path
     assert (
         ctx.variables["FLEX_MyScanner_OUTPUTS"]

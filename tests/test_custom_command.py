@@ -1576,6 +1576,35 @@ add_custom_target(files ALL DEPENDS out.txt $<1:tool>)
     assert f"build files: phony $builddir/other_build/out.txt {tool}\n" in ninja_content
 
 
+def test_depends_on_targets_defined_later(tmp_path: Path) -> None:
+    """Like in CMake, a DEPENDS is resolved once all targets are known, so it
+    can name a target that's only defined after the command. In a
+    subdirectory, the name isn't the path that it would be as a file."""
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "early").mkdir()
+    (tmp_path / "late").mkdir()
+    (tmp_path / "early" / "CMakeLists.txt").write_text("""\
+add_custom_command(OUTPUT out.txt
+  COMMAND ${CMAKE_COMMAND} -E touch out.txt
+  DEPENDS tool)
+add_custom_target(files ALL DEPENDS out.txt tool gen)
+""")
+    (tmp_path / "late" / "tool.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "late" / "CMakeLists.txt").write_text("""\
+add_executable(tool tool.c)
+add_custom_command(OUTPUT gen.txt COMMAND ${CMAKE_COMMAND} -E touch gen.txt)
+add_custom_target(gen DEPENDS gen.txt)
+""")
+    _configure_and_build(tmp_path, "add_subdirectory(early)\nadd_subdirectory(late)\n")
+
+    ninja_content = re.sub(r"\$\n +", "", (tmp_path / "build.ninja").read_text())
+    tool = f"$builddir/late/tool{EXE_EXT}"
+    assert f"build $builddir/early/out.txt: custom_command {tool}\n" in ninja_content
+    assert f"build files: phony $builddir/early/out.txt {tool} gen\n" in ninja_content
+    assert (tmp_path / "build" / "late" / "gen.txt").exists()
+    assert "no work to do" in _ninja(tmp_path)
+
+
 def test_generator_expressions_in_outputs(tmp_path: Path) -> None:
     """Like in CMake, the generator expressions in OUTPUT and BYPRODUCTS may
     stand for a list, or for nothing, and a relative path that they evaluate
