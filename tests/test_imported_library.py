@@ -335,7 +335,11 @@ def test_imported_library_generator_expressions(project: Path) -> None:
     directory = (project / "lib").as_posix()
     assert (
         f" -E echo {directory}/libfoo.a {directory}/libfoo.a {directory}"
-        " libfoo.a foo STATIC_LIBRARY\n"
+        " libfoo.a foo STATIC_LIBRARY"
+        # Like the other commands, it runs in the binary directory: on Windows,
+        # cmd.exe /C "..." runs the cd and it together.
+        + ('"' if platform.system() == "Windows" else "")
+        + "\n"
     ) in _edge(ninja, "$builddir/CMakeFiles/show")
 
 

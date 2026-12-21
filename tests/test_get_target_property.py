@@ -7,6 +7,7 @@ import pytest
 
 from cja.generator import configure
 from cja.utils import to_posix_path
+from tests.helpers import cd_command, join_command_lines
 
 
 def test_get_target_property_type(tmp_path: Path) -> None:
@@ -136,4 +137,5 @@ def test_get_target_property_aliased_target(
     ]
     # With unwrapped lines
     ninja = re.sub(r" *\$\n *", " ", (tmp_path / "build.ninja").read_text())
-    assert "echo of=myexe && echo none=\n" in ninja
+    command = join_command_lines(cd_command("build"), "echo of=myexe", "echo none=")
+    assert f"cmd = {command}\n" in ninja

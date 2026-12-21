@@ -1447,19 +1447,19 @@ add_custom_command(OUTPUT both.txt COMMAND gen both.txt
     assert "  deps = gcc" in both
 
 
-def _configure_and_build(source_dir: Path, cmake: str) -> str:
+def _configure_and_build(source_dir: Path, cmake: str, *ninja_args: str) -> str:
     from cja.generator import configure
 
     (source_dir / "CMakeLists.txt").write_text(
         f"cmake_minimum_required(VERSION 3.20)\nproject(custom C)\n{cmake}"
     )
     configure(source_dir, "build", strict=True)
-    return _ninja(source_dir)
+    return _ninja(source_dir, *ninja_args)
 
 
-def _ninja(source_dir: Path) -> str:
+def _ninja(source_dir: Path, *args: str) -> str:
     result = subprocess.run(
-        ["ninja"], cwd=source_dir, capture_output=True, text=True, check=False
+        ["ninja", *args], cwd=source_dir, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
@@ -1609,7 +1609,10 @@ def test_custom_targets_run_every_time(tmp_path: Path) -> None:
     """Like in CMake, the commands of a custom target run on every build, but
     what depends on the target isn't brought up to date for that: a custom
     command with it among its DEPENDS, or a target that add_dependencies()
-    makes depend on it. What depends on its BYPRODUCTS is, if they change."""
+    makes depend on it. What depends on its BYPRODUCTS is, if they change.
+
+    The commands append to one log, so they run one after the other: on
+    Windows, a second command can't open it while another one writes to it."""
     log = tmp_path / "log.txt"
 
     def append(word: str) -> str:
@@ -1638,17 +1641,18 @@ add_executable(app main.c)
 add_dependencies(app gen)
 add_custom_command(TARGET app POST_BUILD COMMAND {append("app")})
 """,
+        "-j1",
     )
     first, *rest = log.read_text().split()
     assert (first, sorted(rest)) == ("gen", ["app", "copy", "out"])
 
     log.unlink()
-    _ninja(tmp_path)
+    _ninja(tmp_path, "-j1")
     assert log.read_text().split() == ["gen"]
 
     log.unlink()
     (tmp_path / "in.txt").write_text("2")
-    _ninja(tmp_path)
+    _ninja(tmp_path, "-j1")
     assert log.read_text().split() == ["gen", "copy"]
     assert (tmp_path / "build" / "copy.txt").read_text() == "2"
 

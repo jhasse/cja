@@ -457,4 +457,5 @@ def test_custom_target_escaped_semicolon_in_list(tmp_path: Path) -> None:
     configure(tmp_path, "build")
 
     ninja_content = (tmp_path / "build.ninja").read_text()
-    assert f"echo {_quote_ninja_cmd_part('a;b')} c\n" in ninja_content
+    echo = f"echo {_quote_ninja_cmd_part('a;b')} c"
+    assert f"cmd = {join_command_lines(cd_command('build'), echo)}\n" in ninja_content
