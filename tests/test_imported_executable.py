@@ -99,9 +99,9 @@ def test_imported_executable_in_custom_command(
     genex = _build_statement(ninja, "$builddir/genex.txt")
     command = join_command_lines(cd, f"{tool.as_posix()} {tool.parent.as_posix()}")
     assert f"cmd = {command}" in genex
-    run_line, run_cmd = _build_statement(ninja, "$builddir/run.stamp").split("\n", 1)
+    run_line, run_cmd = _build_statement(ninja, "$builddir/CMakeFiles/run").split("\n", 1)
     assert run_line.endswith(f"|| {tool_node}")
-    assert f"{tool.as_posix()} && " in run_cmd
+    assert f"{tool.as_posix()}\n" in run_cmd
 
 
 def test_imported_executable_location_with_spaces(
@@ -117,7 +117,9 @@ def test_imported_executable_location_with_spaces(
         quoted = f'"{tool.as_posix()}"'
     else:
         quoted = shlex.quote(tool.as_posix())
-    assert f"{quoted} --flag && " in _build_statement(ninja, "$builddir/run.stamp")
+    assert f"{quoted} --flag\n" in _build_statement(
+        ninja, "$builddir/CMakeFiles/run"
+    )
 
 
 def test_imported_executable_in_test(

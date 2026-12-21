@@ -275,8 +275,8 @@ def test_imported_library_built_by_custom_command(project: Path) -> None:
         " || $builddir/CMakeFiles/app.order\n"
         f"  libs = {(project / 'build/ext/libgen.a').as_posix()}"
     )
-    assert _edge(ninja, "$builddir/other.stamp").splitlines()[0] == (
-        "build $builddir/other.stamp: custom_command || build_gen"
+    assert _edge(ninja, "$builddir/CMakeFiles/other").splitlines()[0] == (
+        "build $builddir/CMakeFiles/other: custom_command || build_gen"
     )
 
 
@@ -335,8 +335,8 @@ def test_imported_library_generator_expressions(project: Path) -> None:
     directory = (project / "lib").as_posix()
     assert (
         f" -E echo {directory}/libfoo.a {directory}/libfoo.a {directory}"
-        " libfoo.a foo STATIC_LIBRARY && "
-    ) in _edge(ninja, "$builddir/show.stamp")
+        " libfoo.a foo STATIC_LIBRARY\n"
+    ) in _edge(ninja, "$builddir/CMakeFiles/show")
 
 
 def test_imported_library_link_language(project: Path) -> None:

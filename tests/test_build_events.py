@@ -91,11 +91,11 @@ def test_build_events_of_custom_targets(tmp_path: Path) -> None:
         "add_custom_command(TARGET empty PRE_BUILD COMMAND echo only)\n",
     )
 
-    edge, cmd = _edge(ninja, "$builddir/custom.stamp")
+    edge, cmd = _edge(ninja, "$builddir/CMakeFiles/custom")
     assert "$builddir/by.txt" in edge
     assert cmd.index("echo own") < cmd.index("echo pre") < cmd.index("echo post")
     assert "ignored" not in cmd
-    _, cmd = _edge(ninja, "$builddir/empty.stamp")
+    _, cmd = _edge(ninja, "$builddir/CMakeFiles/empty")
     assert "echo only" in cmd
 
 
@@ -132,7 +132,7 @@ def test_waiting_for_an_executable_waits_for_its_post_build(tmp_path: Path) -> N
     )
 
     step = "$builddir/CMakeFiles/app.post_build"
-    assert _edge(ninja, "$builddir/after.stamp")[0].endswith(f"|| {step}")
+    assert _edge(ninja, "$builddir/CMakeFiles/after")[0].endswith(f"|| {step}")
     assert _edge(ninja, "$builddir/runs.txt")[0].endswith(f"|| {step}")
     assert _edge(ninja, "$builddir/depends.txt")[0].endswith(f"custom_command {step}")
     assert _edge(ninja, "test_test:")[0].endswith(f"| {step}")
@@ -159,7 +159,8 @@ def test_libraries_without_build_events(
 @pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja is not installed")
 def test_build(tmp_path: Path) -> None:
     """The commands run in their order, before the target is linked or
-    archived, and again when it's linked again."""
+    archived, and again when it's linked again. Like in CMake, the ones of a
+    custom target run every time."""
     log = (tmp_path / "log.txt").as_posix()
     append = "${CMAKE_COMMAND} -E echo_append"
     _configure(
@@ -184,4 +185,4 @@ def test_build(tmp_path: Path) -> None:
     (tmp_path / "log.txt").unlink()
     (tmp_path / "main.c").write_text("int main(void) { return 1 - 1; }\n")
     subprocess.run(["ninja", "-j1"], cwd=tmp_path, check=True, capture_output=True)
-    assert (tmp_path / "log.txt").read_text() == "build link post "
+    assert (tmp_path / "log.txt").read_text() == "build link post own pre "

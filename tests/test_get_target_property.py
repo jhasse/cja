@@ -136,4 +136,4 @@ def test_get_target_property_aliased_target(
     ]
     # With unwrapped lines
     ninja = re.sub(r" *\$\n *", " ", (tmp_path / "build.ninja").read_text())
-    assert "echo of=myexe && echo none= && " in ninja
+    assert "echo of=myexe && echo none=\n" in ninja

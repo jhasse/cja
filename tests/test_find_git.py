@@ -49,7 +49,7 @@ def test_git_target_in_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     # Unwrap the lines that ninja_syntax continues with a trailing "$"
     ninja = re.sub(r"\$\n *", "", (tmp_path / "build.ninja").read_text())
     assert "Git::Git" not in ninja
-    command = next(line for line in ninja.splitlines() if " --version && " in line)
+    command = next(line for line in ninja.splitlines() if line.endswith(" --version"))
     assert Path(ctx.variables["GIT_EXECUTABLE"]).name in command
 
 

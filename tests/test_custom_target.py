@@ -314,7 +314,7 @@ add_custom_target(
 def test_add_custom_target_target_file_with_working_directory(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """$<TARGET_FILE:...> and the stamp must stay valid after a WORKING_DIRECTORY cd."""
+    """$<TARGET_FILE:...> must stay valid after a WORKING_DIRECTORY cd."""
     from cja.generator import configure
 
     cmake_content = """\
@@ -344,8 +344,7 @@ add_custom_target(
 
     cmd_line = next(line for line in ninja_content.splitlines() if "--flag" in line)
     run_app = f"env FOO=1 {build_dir}/myapp{EXE_EXT} --flag"
-    touch = f"touch {build_dir}/run_app.stamp"
-    assert cmd_line.strip() == f"cmd = {join_command_lines(cd_command('build'), run_app, touch)}"
+    assert cmd_line.strip() == f"cmd = {join_command_lines(cd_command('build'), run_app)}"
     assert "'$builddir/myapp'" not in cmd_line
 
 
@@ -366,10 +365,12 @@ add_custom_target(plain COMMAND echo plain)
     ninja_content = (tmp_path / "build.ninja").read_text()
 
     assert (
-        "build $builddir/interactive.stamp: custom_command\n"
+        "build $builddir/CMakeFiles/interactive: custom_command\n"
         "  pool = console\n"
     ) in ninja_content
-    assert "build $builddir/plain.stamp: custom_command\n  cmd =" in ninja_content
+    assert (
+        "build $builddir/CMakeFiles/plain: custom_command\n  cmd =" in ninja_content
+    )
 
 
 def test_add_custom_target_without_arguments_is_skipped() -> None:
@@ -456,4 +457,4 @@ def test_custom_target_escaped_semicolon_in_list(tmp_path: Path) -> None:
     configure(tmp_path, "build")
 
     ninja_content = (tmp_path / "build.ninja").read_text()
-    assert f"echo {_quote_ninja_cmd_part('a;b')} c " in ninja_content
+    assert f"echo {_quote_ninja_cmd_part('a;b')} c\n" in ninja_content

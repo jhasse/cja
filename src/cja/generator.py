@@ -2276,6 +2276,19 @@ def generate_ninja(
                 nodes.append(_resolve_dependency(d))
             return nodes
 
+        custom_target_names = {ct.name for ct in ctx.custom_targets}
+
+        def _split_custom_targets(nodes: list[str]) -> tuple[list[str], list[str]]:
+            """The dependencies on files, and the ones on custom targets.
+
+            Like in CMake, a DEPENDS on a custom target is only an order-only
+            dependency on the target: it's always out of date, and the files
+            that its commands write may change every time.
+            """
+            files = [node for node in nodes if node not in custom_target_names]
+            targets = [node for node in nodes if node in custom_target_names]
+            return files, targets
+
         def _absolute_target_file(ninja_path: str) -> str:
             """Convert a $builddir/... ninja path to an absolute filesystem path."""
             if ninja_path.startswith("$builddir/"):
@@ -2589,13 +2602,15 @@ def generate_ninja(
             ]
 
             main_dep = custom_cmd.main_dependency
-            depends = [
-                node
-                for dep in ([main_dep] if main_dep else []) + custom_cmd.depends
-                for node in _dependency_nodes(
-                    dep, custom_cmd.source_dir, custom_cmd.binary_dir
-                )
-            ]
+            depends, target_depends = _split_custom_targets(
+                [
+                    node
+                    for dep in ([main_dep] if main_dep else []) + custom_cmd.depends
+                    for node in _dependency_nodes(
+                        dep, custom_cmd.source_dir, custom_cmd.binary_dir
+                    )
+                ]
+            )
 
             depfile_variables: dict[str, str] = {}
             depfile = _expand_genex(custom_cmd.depfile or "")
@@ -2645,11 +2660,15 @@ def generate_ninja(
                 # Like CMake, show it instead of the commands
                 edge_variables["description"] = f"\x1b[34m{escape(comment)}\x1b[0m"
 
+            order_only = list(target_depends)
+            for node in used_targets:
+                if node not in depends and node not in order_only:
+                    order_only.append(node)
             n.build(
                 outputs,
                 "custom_command",
                 depends,
-                order_only=[node for node in used_targets if node not in depends] or None,
+                order_only=order_only or None,
                 variables=edge_variables,
                 implicit_outputs=byproducts or None,
                 pool="console" if custom_cmd.uses_terminal else None,
@@ -2697,25 +2716,27 @@ def generate_ninja(
                     if node not in ct_depends and node not in ct_dep_order_only:
                         ct_dep_order_only.append(node)
 
-                # Use a stamp file so ninja can track when the target last ran
-                stamp = f"$builddir/{ct.name}.stamp"
-                # After a WORKING_DIRECTORY cd, the relative $builddir is no longer valid
-                touched = (
-                    _absolute_target_file(stamp)
-                    if changed_directory or ct_build_events
-                    else stamp
-                )
-                ct_cmd_parts.append(f"touch {_quote_node(touched, builddir)}")
+                ct_files, ct_targets = _split_custom_targets(ct_depends)
+                for node in ct_targets:
+                    if node not in ct_dep_order_only:
+                        ct_dep_order_only.append(node)
+                # Like in CMake, the target is always out of date: its output
+                # is never written. With restat, what depends on it is only
+                # brought up to date if the files of its commands change.
+                output = f"$builddir/CMakeFiles/{ct.name}"
                 n.build(
-                    [stamp],
+                    [output],
                     "custom_command",
-                    ct_depends,
+                    ct_files,
                     order_only=ct_dep_order_only or None,
-                    variables={"cmd": _join_command_lines(ct_cmd_parts)},
+                    variables={
+                        "cmd": _join_command_lines(ct_cmd_parts),
+                        "restat": "1",
+                    },
                     implicit_outputs=custom_target_byproducts[ct.name] or None,
                     pool="console" if ct.uses_terminal else None,
                 )
-                n.build([ct.name], "phony", [stamp])
+                n.build([ct.name], "phony", [output])
             else:
                 # No commands: purely a phony dependency aggregator
                 combined = list(ct_depends)

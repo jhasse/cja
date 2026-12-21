@@ -818,8 +818,8 @@ def test_custom_target_is_built_after_the_targets_it_uses(tmp_path: Path) -> Non
     statements = _build_statements(tmp_path / "build.ninja")
     tool = f"$builddir/tool{EXE_EXT}"
     other = f"$builddir/other{EXE_EXT}"
-    assert statements["$builddir/run.stamp"] == f"|| {tool} {other}"
-    assert statements["$builddir/run_after_other.stamp"] == f"|| {other} {tool}"
+    assert statements["$builddir/CMakeFiles/run"] == f"|| {tool} {other}"
+    assert statements["$builddir/CMakeFiles/run_after_other"] == f"|| {other} {tool}"
 
 
 def test_post_build_is_run_after_the_targets_it_uses(tmp_path: Path) -> None:
@@ -1088,7 +1088,7 @@ endforeach()
     assert (
         "build $builddir/user.txt: custom_command $builddir/by.txt\n" in ninja_content
     )
-    assert "build $builddir/gen.stamp | $builddir/target_by.txt: " in ninja_content
+    assert "build $builddir/CMakeFiles/gen | $builddir/target_by.txt: " in ninja_content
     assert (
         "build $builddir/CMakeFiles/app.post_build | $builddir/post_by.txt: "
         in ninja_content
@@ -1604,6 +1604,53 @@ add_custom_target(gen DEPENDS gen.txt)
     assert (tmp_path / "build" / "late" / "gen.txt").exists()
     assert "no work to do" in _ninja(tmp_path)
 
+
+def test_custom_targets_run_every_time(tmp_path: Path) -> None:
+    """Like in CMake, the commands of a custom target run on every build, but
+    what depends on the target isn't brought up to date for that: a custom
+    command with it among its DEPENDS, or a target that add_dependencies()
+    makes depend on it. What depends on its BYPRODUCTS is, if they change."""
+    log = tmp_path / "log.txt"
+
+    def append(word: str) -> str:
+        return f'${{CMAKE_COMMAND}} -E echo_append "{word} " >> {log.as_posix()}'
+
+    (tmp_path / "main.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "in.txt").write_text("1")
+    _configure_and_build(
+        tmp_path,
+        f"""\
+add_custom_target(gen ALL
+  COMMAND {append("gen")}
+  COMMAND ${{CMAKE_COMMAND}} -E copy_if_different
+    ${{CMAKE_CURRENT_SOURCE_DIR}}/in.txt by.txt
+  BYPRODUCTS by.txt)
+add_custom_command(OUTPUT out.txt
+  COMMAND {append("out")}
+  COMMAND ${{CMAKE_COMMAND}} -E touch out.txt
+  DEPENDS gen)
+add_custom_command(OUTPUT copy.txt
+  COMMAND {append("copy")}
+  COMMAND ${{CMAKE_COMMAND}} -E copy by.txt copy.txt
+  DEPENDS by.txt)
+add_custom_target(files ALL DEPENDS out.txt copy.txt)
+add_executable(app main.c)
+add_dependencies(app gen)
+add_custom_command(TARGET app POST_BUILD COMMAND {append("app")})
+""",
+    )
+    first, *rest = log.read_text().split()
+    assert (first, sorted(rest)) == ("gen", ["app", "copy", "out"])
+
+    log.unlink()
+    _ninja(tmp_path)
+    assert log.read_text().split() == ["gen"]
+
+    log.unlink()
+    (tmp_path / "in.txt").write_text("2")
+    _ninja(tmp_path)
+    assert log.read_text().split() == ["gen", "copy"]
+    assert (tmp_path / "build" / "copy.txt").read_text() == "2"
 
 def test_generator_expressions_in_outputs(tmp_path: Path) -> None:
     """Like in CMake, the generator expressions in OUTPUT and BYPRODUCTS may
