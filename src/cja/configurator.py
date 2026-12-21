@@ -3266,9 +3266,9 @@ int main() {{
                                 # Handle semicolon-separated lists in CMake
                                 expanded_values = prop_value.split(";")
 
+                                # Like in CMake, a list replaces what's set
+                                # already, and an empty value clears it.
                                 if prop_name == "OBJECT_DEPENDS":
-                                    # Like in CMake, it replaces what's set
-                                    # already, and an empty value clears it.
                                     file_props.object_depends = [
                                         make_relative(
                                             str(ctx.current_source_dir / v),
@@ -3278,15 +3278,18 @@ int main() {{
                                         if v
                                     ]
                                 elif prop_name == "INCLUDE_DIRECTORIES":
-                                    for v in expanded_values:
-                                        if not Path(v).is_absolute():
-                                            v = str(ctx.current_source_dir / v)
-                                        v = make_relative(v, ctx.source_dir)
-                                        file_props.include_directories.append(v)
+                                    file_props.include_directories = [
+                                        make_relative(
+                                            str(ctx.current_source_dir / v),
+                                            ctx.source_dir,
+                                        )
+                                        for v in expanded_values
+                                        if v
+                                    ]
                                 elif prop_name == "COMPILE_DEFINITIONS":
-                                    file_props.compile_definitions.extend(
-                                        expanded_values
-                                    )
+                                    file_props.compile_definitions = [
+                                        v for v in expanded_values if v
+                                    ]
                                 elif prop_name == "COMPILE_OPTIONS":
                                     file_props.compile_options = [
                                         v for v in expanded_values if v
