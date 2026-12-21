@@ -1,6 +1,15 @@
 repos:
   - repo: local
     hooks:
+      # Git commits the files as they are, so a tool that writes CRLF on
+      # Windows would change every line of a file.
+      - id: lf-line-endings
+        name: LF line endings
+        entry: '\r$'
+        language: pygrep
+        args: [--multiline]
+        types: [text]
+
       - id: ruff-check
         name: ruff check
         entry: uv run ruff check
