@@ -3267,11 +3267,16 @@ int main() {{
                                 expanded_values = prop_value.split(";")
 
                                 if prop_name == "OBJECT_DEPENDS":
-                                    for v in expanded_values:
-                                        if not Path(v).is_absolute():
-                                            v = str(ctx.current_source_dir / v)
-                                        v = make_relative(v, ctx.source_dir)
-                                        file_props.object_depends.append(v)
+                                    # Like in CMake, it replaces what's set
+                                    # already, and an empty value clears it.
+                                    file_props.object_depends = [
+                                        make_relative(
+                                            str(ctx.current_source_dir / v),
+                                            ctx.source_dir,
+                                        )
+                                        for v in expanded_values
+                                        if v
+                                    ]
                                 elif prop_name == "INCLUDE_DIRECTORIES":
                                     for v in expanded_values:
                                         if not Path(v).is_absolute():

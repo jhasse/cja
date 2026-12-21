@@ -353,3 +353,33 @@ endforeach()
 
     with pytest.raises(SystemExit):
         configure(tmp_path, "build", strict=True)
+
+
+@pytest.mark.parametrize(("value", "depends"), [("y.h", ["y.h"]), ("", [])])
+def test_object_depends_replaces(
+    tmp_path: Path, value: str, depends: list[str]
+) -> None:
+    """Like in CMake, OBJECT_DEPENDS replaces the dependencies that are set
+    already, and an empty value clears them."""
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    (tmp_path / "main.c").touch()
+    process_commands(
+        parse(
+            "add_executable(app main.c)\n"
+            "set_source_files_properties(main.c PROPERTIES OBJECT_DEPENDS x.h)\n"
+            "set_source_files_properties(main.c\n"
+            f'  PROPERTIES OBJECT_DEPENDS "{value}")\n'
+        ),
+        ctx,
+    )
+    props = ctx.source_file_scope(ctx.source_dir)[str(tmp_path / "main.c")]
+    assert props.object_depends == depends
+
+    ninja_path = tmp_path / "build.ninja"
+    generate_ninja(ctx, ninja_path, "build")
+    edge = "".join(
+        line for line in ninja_path.read_text().splitlines() if "app_main.o:" in line
+    )
+    assert edge == "build $builddir/app_main.o: cc main.c" + "".join(
+        f" | {d}" for d in depends
+    )
