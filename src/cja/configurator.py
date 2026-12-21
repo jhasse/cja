@@ -3142,18 +3142,21 @@ int main() {{
                         f' "{dep_target_name}".',
                     ):
                         pass  # Reported, and not added to what it stands for
-                    elif target_exe is not None:
+                    elif (
+                        target := target_exe or target_lib or target_ct
+                    ) is not None:
                         for dep in dep_names:
-                            if dep not in target_exe.dependencies:
-                                target_exe.dependencies.append(dep)
-                    elif target_lib is not None:
-                        for dep in dep_names:
-                            if dep not in target_lib.dependencies:
-                                target_lib.dependencies.append(dep)
-                    elif target_ct is not None:
-                        for dep in dep_names:
-                            if dep not in target_ct.dependencies:
-                                target_ct.dependencies.append(dep)
+                            if (ctx.aliased_target(dep) or dep) == target.name:
+                                # Like in CMake, a target doesn't depend on
+                                # itself, also not through an alias.
+                                if strict:
+                                    ctx.print_warning(
+                                        f'{cmd.name}: target "{target.name}"'
+                                        " depends on itself, which is ignored",
+                                        cmd.line,
+                                    )
+                            elif dep not in target.dependencies:
+                                target.dependencies.append(dep)
                     elif strict:
                         ctx.print_error(
                             f"add_dependencies called on unknown target \"{dep_target_name}\"",

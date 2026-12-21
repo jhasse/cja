@@ -3,8 +3,10 @@
 import platform
 from pathlib import Path
 
+import pytest
+
 from cja.generator import BuildContext, generate_ninja, process_commands
-from cja.parser import Command
+from cja.parser import Command, parse
 
 LIB_EXT = ".lib" if platform.system() == "Windows" else ".a"
 
@@ -193,3 +195,50 @@ def test_add_dependencies_unknown_target_ignored() -> None:
     assert ctx.executables == []
     assert ctx.libraries == []
     assert ctx.custom_targets == []
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_add_dependencies_on_itself_ignored(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    strict: bool,
+) -> None:
+    """Like in CMake, a target doesn't depend on itself, also not through an
+    alias, which would be a dependency cycle. In strict mode, it's a warning."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "main.c").touch()
+    (tmp_path / "lib.c").touch()
+    ctx = BuildContext(source_dir=tmp_path, build_dir=tmp_path / "build")
+    process_commands(
+        parse(
+            "add_executable(app main.c)\n"
+            "add_dependencies(app app)\n"
+            "add_library(lib STATIC lib.c)\n"
+            "add_library(lib::alias ALIAS lib)\n"
+            "add_dependencies(lib lib::alias)\n"
+            "add_custom_target(gen COMMAND echo hi)\n"
+            "add_dependencies(gen gen)\n"
+        ),
+        ctx,
+        strict=strict,
+    )
+
+    exe = ctx.get_executable("app")
+    lib = ctx.get_library("lib")
+    gen = ctx.get_custom_target("gen")
+    assert exe is not None and lib is not None and gen is not None
+    assert exe.dependencies == lib.dependencies == gen.dependencies == []
+    warnings = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if "depends on itself" in line
+    ]
+    if strict:
+        assert [w.split(": ", 1)[1] for w in warnings] == [
+            f'warning: add_dependencies: target "{name}" depends on itself,'
+            " which is ignored"
+            for name in ("app", "lib", "gen")
+        ]
+    else:
+        assert warnings == []
