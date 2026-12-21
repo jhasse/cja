@@ -1,5 +1,6 @@
 """Tests for BISON_TARGET() command."""
 
+import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -39,11 +40,13 @@ def test_bison_target_creates_custom_command() -> None:
     assert custom.depends == ["parser.y"]
 
     assert ctx.variables["BISON_MyParser_DEFINED"] == "TRUE"
-    assert ctx.variables["BISON_MyParser_INPUT"] == "parser.y"
-    # BISON_<Name>_OUTPUT_{SOURCE,HEADER} are anchored to CMAKE_CURRENT_BINARY_DIR
-    # per CMake's FindBISON, expressed relative to the source dir.
-    assert ctx.variables["BISON_MyParser_OUTPUT_SOURCE"] == "build/parser.c"
-    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "build/parser.h"
+    input_path = Path("parser.y").resolve().as_posix()
+    assert ctx.variables["BISON_MyParser_INPUT"] == input_path
+    # Like in CMake's FindBISON, the outputs are as they're given, which is
+    # about the binary directory, where they're generated.
+    assert ctx.variables["BISON_MyParser_OUTPUT_SOURCE"] == "parser.c"
+    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "parser.h"
+    assert ctx.variables["BISON_MyParser_OUTPUTS"] == "parser.c;parser.h"
 
 
 def test_bison_target_cpp_default_header() -> None:
@@ -59,7 +62,7 @@ def test_bison_target_cpp_default_header() -> None:
     ]
     process_commands(commands, ctx)
 
-    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "build/parser.hpp"
+    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "parser.hpp"
     assert "parser.hpp" in ctx.custom_commands[0].outputs
 
 
@@ -82,7 +85,7 @@ def test_bison_target_defines_file_override() -> None:
     ]
     process_commands(commands, ctx)
 
-    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "build/tokens.h"
+    assert ctx.variables["BISON_MyParser_OUTPUT_HEADER"] == "tokens.h"
     assert "tokens.h" in ctx.custom_commands[0].outputs
     assert any(
         arg.startswith("--defines=")
@@ -110,7 +113,10 @@ def test_bison_target_report_file() -> None:
     ]
     process_commands(commands, ctx)
 
-    assert ctx.variables["BISON_MyParser_REPORT_FILE"] == "build/parser.output"
+    assert (
+        ctx.variables["BISON_MyParser_REPORT_FILE"]
+        == Path("build", "parser.output").resolve().as_posix()
+    )
     assert "parser.output" in ctx.custom_commands[0].outputs
     assert any(
         arg.startswith("--report-file=")
@@ -177,3 +183,54 @@ def test_bison_target_end_to_end(tmp_path: Path, output_dir: str) -> None:
         check=True,
     )
     assert "no work to do" in rebuild.stdout
+
+
+@pytest.mark.skipif(
+    not has_bison() or shutil.which("flex") is None or shutil.which("ninja") is None,
+    reason="bison, flex or ninja not found",
+)
+def test_bison_and_flex_targets_in_subdirectory(tmp_path: Path) -> None:
+    """Like in CMake, the variables of BISON_TARGET() and FLEX_TARGET() can
+    be the sources of a target in a subdirectory: the outputs of BISON_TARGET()
+    are as they're given, about its binary directory, and the ones of
+    FLEX_TARGET() are full paths."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "calc.y").write_text(
+        "%{\nint yylex(void);\nvoid yyerror(const char *s) { (void)s; }\n%}\n"
+        "%token NUM\n%%\ninput: | input NUM ;\n%%\n"
+    )
+    (sub / "lex.l").write_text(
+        '%option noyywrap\n%{\n#include "parser.h"\n%}\n%%\n'
+        "[0-9]+ { return NUM; }\n.|\\n ;\n%%\n"
+    )
+    (sub / "main.c").write_text(
+        "int yyparse(void);\nint main(void) { return yyparse(); }\n"
+    )
+    (sub / "CMakeLists.txt").write_text(
+        "find_package(BISON REQUIRED)\n"
+        "find_package(FLEX REQUIRED)\n"
+        "BISON_TARGET(parser calc.y parser.c)\n"
+        "FLEX_TARGET(lexer lex.l lexer.c)\n"
+        "include_directories(${CMAKE_CURRENT_BINARY_DIR})\n"
+        "add_executable(calc main.c ${BISON_parser_OUTPUTS} ${FLEX_lexer_OUTPUTS})\n"
+    )
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(calc C)\n"
+        "add_subdirectory(sub other_build)\n"
+    )
+
+    configure(tmp_path, "build", strict=True)
+
+    def ninja() -> str:
+        result = subprocess.run(
+            ["ninja"], cwd=tmp_path, capture_output=True, text=True, check=False
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    ninja()
+    assert "no work to do" in ninja()
+    exe = "calc.exe" if platform.system() == "Windows" else "calc"
+    assert (tmp_path / "build" / "other_build" / exe).exists()

@@ -3573,36 +3573,33 @@ int main() {{
                 input_abs = _absolute_against(flex_input, ctx.current_source_dir)
                 input_rel = make_relative(input_abs, ctx.source_dir)
 
-                # Per CMake's FindFLEX: a relative FlexOutput is anchored to
-                # CMAKE_CURRENT_BINARY_DIR, and FLEX_<Name>_OUTPUTS is set to that
-                # full path. We store it relative to source_dir so it composes with
-                # the rest of cja's path conventions.
+                # Like in CMake's FindFLEX, a relative FlexOutput is about
+                # CMAKE_CURRENT_BINARY_DIR, and FLEX_<Name>_INPUT and
+                # FLEX_<Name>_OUTPUTS are full paths. The command runs in the
+                # top-level source directory, with the paths relative to it.
                 output_abs = _absolute_against(flex_output, current_binary_dir)
-                output_var = make_relative(output_abs, ctx.source_dir)
-                output_cc = ctx.custom_command_output(output_abs)
+                output_arg = make_relative(output_abs, ctx.source_dir)
 
-                flex_outputs_var = [output_var]
-                flex_outputs_cc = [output_cc]
-                header_var: str | None = None
-                header_abs: str | None = None
+                flex_outputs_abs = [output_abs]
+                header_arg: str | None = None
                 if flex_defines_file:
                     header_abs = _absolute_against(
                         flex_defines_file, current_binary_dir
                     )
-                    header_var = make_relative(header_abs, ctx.source_dir)
-                    header_cc = ctx.custom_command_output(header_abs)
-                    flex_outputs_var.append(header_var)
-                    flex_outputs_cc.append(header_cc)
+                    header_arg = make_relative(header_abs, ctx.source_dir)
+                    flex_outputs_abs.append(header_abs)
 
                 flex_cmd = [flex_exe]
-                if header_var:
-                    flex_cmd.append(f"--header-file={header_var}")
+                if header_arg:
+                    flex_cmd.append(f"--header-file={header_arg}")
                 flex_cmd.extend(flex_compile_flags)
-                flex_cmd.extend(["-o", output_var, input_rel])
+                flex_cmd.extend(["-o", output_arg, input_rel])
 
                 ctx.custom_commands.append(
                     CustomCommand(
-                        outputs=flex_outputs_cc,
+                        outputs=[
+                            ctx.custom_command_output(p) for p in flex_outputs_abs
+                        ],
                         commands=[flex_cmd],
                         depends=[input_rel],
                         main_dependency=input_rel,
@@ -3615,14 +3612,15 @@ int main() {{
 
                 ctx.variables[f"FLEX_{flex_name}_DEFINED"] = "TRUE"
                 ctx.variables[f"FLEX_{flex_name}_OUTPUTS"] = ";".join(
-                    flex_outputs_var
+                    to_posix_path(p) for p in flex_outputs_abs
                 )
-                ctx.variables[f"FLEX_{flex_name}_INPUT"] = input_rel
+                ctx.variables[f"FLEX_{flex_name}_INPUT"] = to_posix_path(input_abs)
                 ctx.variables[f"FLEX_{flex_name}_COMPILE_FLAGS"] = " ".join(
                     flex_compile_flags
                 )
-                if header_var:
-                    ctx.variables[f"FLEX_{flex_name}_OUTPUT_HEADER"] = header_var
+                if flex_defines_file:
+                    # As it's given, like in CMake
+                    ctx.variables[f"FLEX_{flex_name}_OUTPUT_HEADER"] = flex_defines_file
 
             case "bison_target":
                 # BISON_TARGET(<Name> <BisonInput> <BisonOutput>
@@ -3685,56 +3683,53 @@ int main() {{
                         return str(p)
                     return str((binary_dir / p).resolve())
 
-                # Per CMake's FindBISON: a relative BisonOutput is anchored to
-                # CMAKE_CURRENT_BINARY_DIR, and BISON_<Name>_OUTPUT_SOURCE /
-                # _OUTPUT_HEADER / _OUTPUTS reflect that full path.
+                # Like in CMake's FindBISON, a relative BisonOutput is about
+                # CMAKE_CURRENT_BINARY_DIR, BISON_<Name>_INPUT is a full path,
+                # and BISON_<Name>_OUTPUT_SOURCE, _OUTPUT_HEADER and _OUTPUTS
+                # are the paths as they're given. The command runs in the
+                # top-level source directory, with the paths relative to it.
                 input_abs = _bison_input_absolute(bison_input)
                 input_rel = make_relative(input_abs, ctx.source_dir)
 
                 output_abs = _bison_output_absolute(bison_output)
-                output_var = make_relative(output_abs, ctx.source_dir)
-                output_cc = ctx.custom_command_output(output_abs)
+                output_arg = make_relative(output_abs, ctx.source_dir)
 
                 # Default header: replace source extension with .h/.hpp counterpart.
-                output_path = Path(bison_output)
-                header_default_ext = ".h"
-                if output_path.suffix in (".cpp", ".cxx", ".cc", ".C"):
-                    suffix_map = {
-                        ".cpp": ".hpp",
-                        ".cxx": ".hxx",
-                        ".cc": ".hh",
-                        ".C": ".H",
-                    }
-                    header_default_ext = suffix_map[output_path.suffix]
-                default_header = str(output_path.with_suffix(header_default_ext))
+                output_suffix = Path(bison_output).suffix
+                suffix_map = {".cpp": ".hpp", ".cxx": ".hxx", ".cc": ".hh", ".C": ".H"}
+                default_header = bison_output.removesuffix(
+                    output_suffix
+                ) + suffix_map.get(output_suffix, ".h")
                 header_source = bison_defines_file or default_header
 
                 header_abs = _bison_output_absolute(header_source)
-                header_var = make_relative(header_abs, ctx.source_dir)
-                header_cc = ctx.custom_command_output(header_abs)
+                header_arg = make_relative(header_abs, ctx.source_dir)
 
-                bison_outputs_var = [output_var, header_var]
-                bison_outputs_cc = [output_cc, header_cc]
+                bison_outputs = [bison_output, header_source]
+                bison_outputs_abs = [output_abs, header_abs]
 
-                report_var: str | None = None
-                report_abs: str | None = None
+                report_arg: str | None = None
                 if bison_report_file:
                     report_abs = _bison_output_absolute(bison_report_file)
-                    report_var = make_relative(report_abs, ctx.source_dir)
-                    report_cc = ctx.custom_command_output(report_abs)
-                    bison_outputs_var.append(report_var)
-                    bison_outputs_cc.append(report_cc)
+                    report_arg = make_relative(report_abs, ctx.source_dir)
+                    bison_outputs.append(to_posix_path(report_abs))
+                    bison_outputs_abs.append(report_abs)
+                    ctx.variables[f"BISON_{bison_name}_REPORT_FILE"] = to_posix_path(
+                        report_abs
+                    )
 
                 bison_cmd = [bison_exe]
-                bison_cmd.append(f"--defines={header_var}")
-                if report_var:
-                    bison_cmd.append(f"--report-file={report_var}")
+                bison_cmd.append(f"--defines={header_arg}")
+                if report_arg:
+                    bison_cmd.append(f"--report-file={report_arg}")
                 bison_cmd.extend(bison_compile_flags)
-                bison_cmd.extend(["-o", output_var, input_rel])
+                bison_cmd.extend(["-o", output_arg, input_rel])
 
                 ctx.custom_commands.append(
                     CustomCommand(
-                        outputs=bison_outputs_cc,
+                        outputs=[
+                            ctx.custom_command_output(p) for p in bison_outputs_abs
+                        ],
                         commands=[bison_cmd],
                         depends=[input_rel],
                         main_dependency=input_rel,
@@ -3746,17 +3741,13 @@ int main() {{
                 )
 
                 ctx.variables[f"BISON_{bison_name}_DEFINED"] = "TRUE"
-                ctx.variables[f"BISON_{bison_name}_INPUT"] = input_rel
-                ctx.variables[f"BISON_{bison_name}_OUTPUT_SOURCE"] = output_var
-                ctx.variables[f"BISON_{bison_name}_OUTPUT_HEADER"] = header_var
-                ctx.variables[f"BISON_{bison_name}_OUTPUTS"] = ";".join(
-                    bison_outputs_var
-                )
+                ctx.variables[f"BISON_{bison_name}_INPUT"] = to_posix_path(input_abs)
+                ctx.variables[f"BISON_{bison_name}_OUTPUT_SOURCE"] = bison_output
+                ctx.variables[f"BISON_{bison_name}_OUTPUT_HEADER"] = header_source
+                ctx.variables[f"BISON_{bison_name}_OUTPUTS"] = ";".join(bison_outputs)
                 ctx.variables[f"BISON_{bison_name}_COMPILE_FLAGS"] = " ".join(
                     bison_compile_flags
                 )
-                if report_var:
-                    ctx.variables[f"BISON_{bison_name}_REPORT_FILE"] = report_var
 
             case "pkg_check_modules" | "pkg_search_module":
                 # pkg_search_module() is pkg_check_modules() for the first of

@@ -41,10 +41,14 @@ def test_flex_target_creates_custom_command() -> None:
     assert custom.main_dependency == "scanner.l"
 
     assert ctx.variables["FLEX_MyScanner_DEFINED"] == "TRUE"
-    assert ctx.variables["FLEX_MyScanner_INPUT"] == "scanner.l"
-    # FLEX_<Name>_OUTPUTS is anchored to CMAKE_CURRENT_BINARY_DIR per CMake's
-    # FindFLEX, expressed relative to the source dir.
-    assert ctx.variables["FLEX_MyScanner_OUTPUTS"] == "build/scanner.c"
+    # Like in CMake's FindFLEX, these are full paths, so that they can be
+    # used in other directories too, and FlexOutput is in the binary directory.
+    input_path = Path("scanner.l").resolve().as_posix()
+    assert ctx.variables["FLEX_MyScanner_INPUT"] == input_path
+    assert (
+        ctx.variables["FLEX_MyScanner_OUTPUTS"]
+        == Path("build", "scanner.c").resolve().as_posix()
+    )
 
 
 def test_flex_target_with_defines_file() -> None:
@@ -66,7 +70,8 @@ def test_flex_target_with_defines_file() -> None:
     ]
     process_commands(commands, ctx)
 
-    assert ctx.variables["FLEX_MyScanner_OUTPUT_HEADER"] == "build/scanner.h"
+    # As it's given, like in CMake
+    assert ctx.variables["FLEX_MyScanner_OUTPUT_HEADER"] == "scanner.h"
     assert "scanner.h" in ctx.custom_commands[0].outputs
     assert any(
         arg.startswith("--header-file=")

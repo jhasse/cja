@@ -3091,8 +3091,9 @@ def generate_ninja(
             return values
 
         # Source-dir-relative prefix of the build dir (e.g. "build"), used to
-        # recognize sources written as "<build_rel>/<name>" (e.g. as emitted by
-        # FLEX_<Name>_OUTPUTS) that actually refer to a custom-command output.
+        # recognize sources written as "<build_rel>/<name>" (e.g. full paths in
+        # the build dir, like FLEX_<Name>_OUTPUTS) that refer to a custom-command
+        # output.
         try:
             _build_rel_path = ctx.build_dir.relative_to(ctx.source_dir)
             _build_rel: str | None = to_posix_path(str(_build_rel_path))
