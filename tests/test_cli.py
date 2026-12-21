@@ -605,6 +605,24 @@ def test_cli_copy_creates_directory(tmp_path: Path, command: str) -> None:
     assert not (tmp_path / "missing").exists()
 
 
+@pytest.mark.parametrize("command", ["copy", "copy_if_different"])
+def test_cli_copy_makes_new_files(tmp_path: Path, command: str) -> None:
+    """Like in CMake, a copy is a new file, which ninja doesn't take to be
+    older than the files a command depends on, with the permissions of the
+    file it's a copy of."""
+    source = tmp_path / "a.sh"
+    source.write_text("a")
+    source.chmod(0o755)
+    os.utime(source, (1, 1))
+
+    assert _cja(tmp_path, "-E", command, "a.sh", "out.sh").returncode == 0
+
+    copied = tmp_path / "out.sh"
+    assert copied.stat().st_mtime > 1
+    if platform.system() != "Windows":
+        assert copied.stat().st_mode & 0o777 == 0o755
+
+
 PRINT_FOO =[sys.executable, "-c", "import os; print(os.environ.get('FOO', 'unset'))"]
 
 

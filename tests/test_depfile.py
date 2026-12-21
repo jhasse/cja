@@ -1,10 +1,8 @@
 """Tests for add_custom_command(DEPFILE)."""
 
 import hashlib
-import os
 import re
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -131,19 +129,13 @@ add_custom_target(gen ALL DEPENDS out.txt)
     source = tmp_path / "in.txt"
     output = tmp_path / "build" / "sub" / "out.txt"
 
-    def write_source(content: str, age: int) -> None:
-        """In the past, as the copies get the time of the source."""
-        source.write_text(content)
-        modified = time.time() - age
-        os.utime(source, (modified, modified))
-
     def ninja() -> str:
         result = subprocess.run(
             ["ninja"], cwd=tmp_path, check=True, capture_output=True, text=True
         )
         return result.stdout
 
-    write_source("first\n", 100)
+    source.write_text("first\n")
     _configure(tmp_path, "add_subdirectory(sub)\n")
     ninja()
     assert output.read_text() == "first\n"
@@ -151,7 +143,7 @@ add_custom_target(gen ALL DEPENDS out.txt)
     assert (tmp_path / "build" / "sub" / "out.d").exists()
     assert "no work to do" in ninja()
 
-    write_source("second\n", 50)
+    source.write_text("second\n")
     ninja()
     assert output.read_text() == "second\n"
     assert "no work to do" in ninja()

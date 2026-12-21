@@ -816,9 +816,10 @@ def cmd_command_mode(args: list[str]) -> int:
                 and target.read_bytes() == src_path.read_bytes()
             ):
                 continue
-            # Like in CMake, the directory of the file to copy to is created.
+            # Like in CMake, the directory of the file to copy to is created,
+            # and the copy is a new file, which ninja takes to be up to date.
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(src_path), str(target))
+            shutil.copy(str(src_path), str(target))
         return 0
     else:
         error_label = colored("error:", "red", attrs=["bold"])
