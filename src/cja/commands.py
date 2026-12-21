@@ -61,6 +61,7 @@ from .utils import (
     is_truthy,
     is_verbatim_include,
     join_flags,
+    make_relative,
     resolve_cmake_path,
     split_flags,
     split_unquoted_list_args,
@@ -1603,6 +1604,54 @@ def _source_file_location(ctx: BuildContext, name: str) -> str | None:
             )
             path = Path(binary_dir) / name
     return to_posix_path(os.path.normpath(path))
+
+
+def handle_add_flex_bison_dependency(
+    ctx: BuildContext, cmd: Command, args: list[str], strict: bool
+) -> None:
+    """Handle ADD_FLEX_BISON_DEPENDENCY(<FlexTarget> <BisonTarget>).
+
+    Like in CMake's FindFLEX, the header of the BISON_TARGET() becomes the
+    OBJECT_DEPENDS of the outputs of the FLEX_TARGET(), so that it's generated
+    before they're compiled, also for a target without it among its sources.
+    """
+    if len(args) < 2:
+        if strict:
+            ctx.print_error(
+                "ADD_FLEX_BISON_DEPENDENCY requires FlexTarget and BisonTarget",
+                cmd.line,
+            )
+            sys.exit(1)
+        return
+    flex_target, bison_target = args[:2]
+    outputs = ctx.variables.get(f"FLEX_{flex_target}_OUTPUTS", "")
+    header = ctx.variables.get(f"BISON_{bison_target}_OUTPUT_HEADER", "")
+    if not is_truthy(outputs):
+        ctx.print_error(f"Flex target `{flex_target}' does not exist.", cmd.line)
+        ctx.send_error = True
+    if not is_truthy(header):
+        ctx.print_error(f"Bison target `{bison_target}' does not exist.", cmd.line)
+        ctx.send_error = True
+    if not is_truthy(outputs) or not is_truthy(header):
+        return
+
+    if not is_cmake_absolute_path(header):
+        # CMake's Ninja generator takes a relative OBJECT_DEPENDS to be about
+        # the top-level binary directory. It's about the current one if
+        # BISON_TARGET() makes the header there, which CMake fails to find.
+        if _custom_command_makes(ctx, header):
+            binary_dir = ctx.variables.get("CMAKE_CURRENT_BINARY_DIR")
+        else:
+            binary_dir = ctx.variables.get("CMAKE_BINARY_DIR")
+        header = to_posix_path(Path(binary_dir or ctx.build_dir) / header)
+    # CMake sets it with set_source_files_properties(), which replaces an
+    # OBJECT_DEPENDS that's set already.
+    depends = make_relative(header, ctx.source_dir)
+    scope = ctx.source_file_scope(ctx.current_source_dir)
+    for output in outputs.split(";"):
+        if output:
+            key = source_file_key(ctx, output)
+            scope.setdefault(key, SourceFileProperties()).object_depends = [depends]
 
 
 def _source_file_property(

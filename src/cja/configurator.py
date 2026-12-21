@@ -39,6 +39,7 @@ from .commands import (
     check_lone_dash_d,
     check_target_command,
     handle_add_executable,
+    handle_add_flex_bison_dependency,
     handle_add_library,
     handle_cmake_dependent_option,
     handle_cmake_language,
@@ -3748,6 +3749,9 @@ int main() {{
                 ctx.variables[f"BISON_{bison_name}_COMPILE_FLAGS"] = " ".join(
                     bison_compile_flags
                 )
+
+            case "add_flex_bison_dependency":
+                handle_add_flex_bison_dependency(ctx, cmd, args, strict)
 
             case "pkg_check_modules" | "pkg_search_module":
                 # pkg_search_module() is pkg_check_modules() for the first of

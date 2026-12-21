@@ -1,6 +1,8 @@
 """Tests for FLEX_TARGET() command."""
 
+import platform
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -154,3 +156,88 @@ def test_flex_target_end_to_end(tmp_path: Path) -> None:
         f"ninja failed: stdout={result.stdout!r} stderr={result.stderr!r}"
     )
     assert (source_dir / "build" / "scanner.c").exists()
+
+
+@pytest.mark.skipif(
+    not has_flex() or shutil.which("bison") is None or shutil.which("ninja") is None,
+    reason="flex, bison or ninja not found",
+)
+@pytest.mark.parametrize(
+    ("top_bison", "sub_bison"),
+    [
+        ("", "BISON_TARGET(parser calc.y parser.c)\n"),
+        ("", "BISON_TARGET(parser calc.y ${CMAKE_CURRENT_BINARY_DIR}/parser.c)\n"),
+        ("BISON_TARGET(parser sub/calc.y parser.c)\n", ""),
+    ],
+)
+def test_add_flex_bison_dependency(
+    tmp_path: Path, top_bison: str, sub_bison: str
+) -> None:
+    """Like in CMake, ADD_FLEX_BISON_DEPENDENCY() makes the header of the
+    BISON_TARGET() a dependency of the outputs of the FLEX_TARGET(), for a
+    target without the header among its sources too.
+
+    A relative header is about the top-level binary directory, like in CMake,
+    unless BISON_TARGET() makes it in the current one."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "calc.y").write_text(
+        "%{\nint yylex(void);\nvoid yyerror(const char *s) { (void)s; }\n%}\n"
+        "%token NUM\n%%\ninput: | input NUM ;\n%%\n"
+    )
+    (sub / "lex.l").write_text(
+        '%option noyywrap\n%{\n#include "parser.h"\n%}\n%%\n'
+        "[0-9]+ { return NUM; }\n.|\\n ;\n%%\n"
+    )
+    (sub / "CMakeLists.txt").write_text(
+        f"{sub_bison}"
+        "FLEX_TARGET(lexer lex.l lexer.c)\n"
+        "ADD_FLEX_BISON_DEPENDENCY(lexer parser)\n"
+        "add_library(lexer STATIC ${FLEX_lexer_OUTPUTS})\n"
+        "target_include_directories(lexer\n"
+        "  PRIVATE ${CMAKE_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR})\n"
+    )
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(calc C)\n"
+        "find_package(BISON REQUIRED)\n"
+        "find_package(FLEX REQUIRED)\n"
+        f"{top_bison}"
+        "add_subdirectory(sub other_build)\n"
+    )
+
+    configure(tmp_path, "build", strict=True)
+
+    library = "liblexer" + (".lib" if platform.system() == "Windows" else ".a")
+
+    def ninja() -> str:
+        result = subprocess.run(
+            ["ninja", f"build/other_build/{library}"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    ninja()
+    assert "no work to do" in ninja()
+
+
+def test_add_flex_bison_dependency_without_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Like in CMake, it's an error if the targets don't exist, but configuring
+    goes on before it fails."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "CMakeLists.txt").write_text(
+        "ADD_FLEX_BISON_DEPENDENCY(lexer parser)\nmessage(STATUS after)\n"
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        configure(tmp_path, "build")
+    assert exc_info.value.code == 1
+    out, err = capsys.readouterr()
+    assert "Flex target `lexer' does not exist." in err
+    assert "Bison target `parser' does not exist." in err
+    assert "after" in out
