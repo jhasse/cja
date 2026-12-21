@@ -1,5 +1,5 @@
 Name:           cja
-Version:        0.11.4
+Version:        0.12.0
 Release:        %autorelease
 Summary:        CMake-compatible build system that generates Ninja build files
 
