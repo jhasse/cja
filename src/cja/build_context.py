@@ -25,12 +25,18 @@ from .targets import (
 )
 from .utils import (
     UNDEFINED_VAR_SENTINEL,
+    CompileLanguageNeeded,
+    GeneratorExpressionError,
+    HeadTargetNeeded,
+    LinkLanguageNeeded,
     TargetInfo,
+    TargetsNeeded,
     is_cmake_absolute_path,
     is_truthy,
     make_relative,
     resolve_cmake_path,
     split_unquoted_list_args,
+    strip_generator_expressions,
     to_posix_path,
 )
 
@@ -628,6 +634,40 @@ class BuildContext:
             path = to_posix_path(Path(str(binary_dir)) / path)
         relative = make_relative(path, self.build_dir)
         return self.resolve_path(path) if relative == path else relative
+
+    def custom_command_outputs(self, arg: str) -> list[str]:
+        """The outputs that an argument of OUTPUT or BYPRODUCTS stands for,
+        kept as custom_command_output() keeps them.
+
+        Like in CMake, it's a list, and its generator expressions can't depend
+        on targets, so they're evaluated already: a relative path that they
+        evaluate to is about the current binary directory too. One that needs
+        the targets, or is invalid, is kept for the generator to report it.
+        """
+        if "$<" in arg:
+
+            def invalid(message: str) -> None:
+                raise GeneratorExpressionError(message)
+
+            try:
+                arg = strip_generator_expressions(
+                    arg,
+                    self.variables,
+                    require_current_target=True,
+                    require_targets=True,
+                    require_compile_language=True,
+                    require_link_language=True,
+                    on_error=invalid,
+                )
+            except (
+                HeadTargetNeeded,
+                TargetsNeeded,
+                CompileLanguageNeeded,
+                LinkLanguageNeeded,
+                GeneratorExpressionError,
+            ):
+                return [self.custom_command_output(arg)]
+        return [self.custom_command_output(path) for path in arg.split(";") if path]
 
     def _relative_to_build_dir(self, directory: str) -> str | None:
         """A directory relative to the build directory, or None if it's elsewhere."""

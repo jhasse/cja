@@ -1574,3 +1574,31 @@ add_custom_target(files ALL DEPENDS out.txt $<1:tool>)
         f"{tool} $builddir/other_build/gen.txt $builddir/other_build/other.txt\n"
     ) in ninja_content
     assert f"build files: phony $builddir/other_build/out.txt {tool}\n" in ninja_content
+
+
+def test_generator_expressions_in_outputs(tmp_path: Path) -> None:
+    """Like in CMake, the generator expressions in OUTPUT and BYPRODUCTS may
+    stand for a list, or for nothing, and a relative path that they evaluate
+    to is about the current binary directory."""
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "tool.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "sub" / "CMakeLists.txt").write_text("""\
+add_executable(tool tool.c)
+add_custom_command(TARGET tool POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E touch post.txt BYPRODUCTS $<1:post.txt>)
+add_custom_command(
+  OUTPUT $<1:${CMAKE_CURRENT_BINARY_DIR}/abs.txt> "$<1:a.txt;b.txt>" $<0:no.txt>
+  COMMAND ${CMAKE_COMMAND} -E touch abs.txt a.txt b.txt)
+add_custom_target(files ALL DEPENDS abs.txt a.txt b.txt post.txt)
+""")
+    _configure_and_build(tmp_path, "add_subdirectory(sub other_build)\n")
+
+    ninja_content = re.sub(r"\$\n +", "", (tmp_path / "build.ninja").read_text())
+    assert (
+        "build $builddir/other_build/abs.txt $builddir/other_build/a.txt "
+        "$builddir/other_build/b.txt: custom_command\n"
+    ) in ninja_content
+    assert "| $builddir/other_build/post.txt: custom_command" in ninja_content
+    # The commands wrote what ninja expects of them
+    assert "no work to do" in _ninja(tmp_path)

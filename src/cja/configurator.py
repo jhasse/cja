@@ -500,7 +500,7 @@ def _add_custom_command_target(
             if acc_section == "COMMAND" and acc_commands:
                 acc_commands[-1].append(expanded_acc)
             elif acc_section == "BYPRODUCTS" and expanded_acc:
-                acc_byproducts.append(ctx.custom_command_output(expanded_acc))
+                acc_byproducts.extend(ctx.custom_command_outputs(expanded_acc))
             elif acc_section == "WORKING_DIRECTORY" and expanded_acc:
                 acc_working_directory = expanded_acc
     if acc_expand_lists and any(
@@ -2968,9 +2968,9 @@ int main() {{
                                     section = "DEPENDS"
                                 implicit_depends_file = not implicit_depends_file
                             if section == "OUTPUT":
-                                outputs.append(ctx.custom_command_output(arg))
+                                outputs.extend(ctx.custom_command_outputs(arg))
                             elif section == "BYPRODUCTS":
-                                byproducts.append(ctx.custom_command_output(arg))
+                                byproducts.extend(ctx.custom_command_outputs(arg))
                             elif section == "COMMAND":
                                 command_list[-1].append(arg)
                             elif section == "DEPENDS":
@@ -3073,7 +3073,7 @@ int main() {{
                             ct_idx += 1
                             continue
                         if ct_section == "BYPRODUCTS":
-                            ct_byproducts.append(ctx.custom_command_output(arg))
+                            ct_byproducts.extend(ctx.custom_command_outputs(arg))
                         elif ct_section == "COMMAND":
                             ct_commands[-1].append(arg)
                         elif ct_section == "DEPENDS":
