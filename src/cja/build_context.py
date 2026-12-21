@@ -143,6 +143,9 @@ class CustomCommand:
     binary_dir: str = ""
     # What ninja prints while the commands run, instead of the commands
     comment: str = ""
+    # Its CMAKE_CURRENT_SOURCE_DIR, for the dependencies with generator
+    # expressions, see BuildContext.custom_command_dependency()
+    source_dir: Path | None = None
 
 
 @dataclass
@@ -512,9 +515,20 @@ class BuildContext:
             or self.get_custom_target(name) is not None
         )
 
-    def resolve_path(self, path: str) -> str:
-        """Resolve a path against current_source_dir and make it relative to source_dir."""
-        resolved = resolve_cmake_path(path, self.current_source_dir)
+    def is_dependency_target(self, name: str) -> bool:
+        """Whether a DEPENDS of a custom command or target names a target,
+        which is kept by its name for the generator to resolve."""
+        return (
+            self.get_executable(name) is not None
+            or self.get_library(name) is not None
+            or self.is_imported_executable(name)
+            or self.get_custom_target(name) is not None
+        )
+
+    def resolve_path(self, path: str, base_dir: Path | None = None) -> str:
+        """Resolve a path against base_dir, by default current_source_dir, and
+        make it relative to source_dir."""
+        resolved = resolve_cmake_path(path, base_dir or self.current_source_dir)
         return make_relative(resolved, self.source_dir)
 
     def print_warning(self, message: str, line: int = 0) -> None:
@@ -598,14 +612,16 @@ class BuildContext:
             value = self.directory_properties.get(directory, {}).get(prop)
         return self.global_properties.get(prop) if value is None else value
 
-    def custom_command_output(self, path: str) -> str:
+    def custom_command_output(self, path: str, binary_dir: str | None = None) -> str:
         """How the output of a custom command is kept: relative to the build
         directory if it's in there, and else to the top-level source directory.
 
-        Like in CMake, a relative path is about the current binary directory.
+        Like in CMake, a relative path is about the current binary directory,
+        or the given one.
         """
         if not path.startswith("$") and not is_cmake_absolute_path(path):
-            binary_dir = self.variables.get("CMAKE_CURRENT_BINARY_DIR")
+            if binary_dir is None:
+                binary_dir = self.variables.get("CMAKE_CURRENT_BINARY_DIR")
             base = self._relative_to_build_dir(binary_dir) if binary_dir else "."
             if base is not None:
                 return posixpath.normpath(posixpath.join(base, path))
@@ -626,22 +642,25 @@ class BuildContext:
             return None
         return relative
 
-    def custom_command_dependency(self, path: str) -> str:
+    def custom_command_dependency(
+        self, path: str, source_dir: Path | None = None, binary_dir: str | None = None
+    ) -> str:
         """How a file that a custom command depends on is kept, see
         custom_command_output().
 
         Like in CMake, a relative path is about the current source directory
         if the file is there, and else about the current binary directory,
-        where it's usually generated.
+        where it's usually generated. The generator resolves what a path with
+        generator expressions evaluates to, in the directories of the command,
+        so that one is kept as it is.
         """
-        if (
-            "$<" not in path
-            and not is_cmake_absolute_path(path)
-            and not (self.current_source_dir / path).exists()
-        ):
-            return self.custom_command_output(path)
+        if "$<" in path:
+            return path
+        source_dir = source_dir or self.current_source_dir
+        if not is_cmake_absolute_path(path) and not (source_dir / path).exists():
+            return self.custom_command_output(path, binary_dir)
         relative = make_relative(path, self.build_dir)
-        return self.resolve_path(path) if relative == path else relative
+        return self.resolve_path(path, source_dir) if relative == path else relative
 
     def source_file_scope(self, source_dir: Path) -> dict[str, SourceFileProperties]:
         """The properties that source files have for the targets of a directory."""

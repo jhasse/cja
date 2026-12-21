@@ -2977,13 +2977,7 @@ int main() {{
                                 # Target names stay bare so the generator can
                                 # map them to built artifacts. File paths are
                                 # resolved relative to build/source as usual.
-                                is_target = (
-                                    ctx.get_executable(arg) is not None
-                                    or ctx.get_library(arg) is not None
-                                    or ctx.is_imported_executable(arg)
-                                    or any(ct.name == arg for ct in ctx.custom_targets)
-                                )
-                                if is_target:
+                                if ctx.is_dependency_target(arg):
                                     depends.append(arg)
                                 else:
                                     depends.append(ctx.custom_command_dependency(arg))
@@ -3025,6 +3019,7 @@ int main() {{
                                     to_posix_path(ctx.build_dir),
                                 ),
                                 comment=comment,
+                                source_dir=ctx.current_source_dir,
                             )
                         )
 
@@ -3082,13 +3077,7 @@ int main() {{
                         elif ct_section == "COMMAND":
                             ct_commands[-1].append(arg)
                         elif ct_section == "DEPENDS":
-                            is_target = (
-                                ctx.get_executable(arg) is not None
-                                or ctx.get_library(arg) is not None
-                                or ctx.is_imported_executable(arg)
-                                or any(ct.name == arg for ct in ctx.custom_targets)
-                            )
-                            if is_target:
+                            if ctx.is_dependency_target(arg):
                                 ct_depends.append(arg)
                             else:
                                 ct_depends.append(ctx.custom_command_dependency(arg))

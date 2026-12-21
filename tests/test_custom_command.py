@@ -1543,3 +1543,34 @@ add_custom_target(all_files ALL DEPENDS out.txt)
 """,
     )
     assert (tmp_path / "with space" / "here.txt").exists()
+
+
+def test_generator_expressions_in_depends(tmp_path: Path) -> None:
+    """Like in CMake, what a generator expression in DEPENDS evaluates to is
+    resolved as a DEPENDS without one is: $<TARGET_FILE:...> is the file of
+    the target, and relative paths are about the directories of the command."""
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "tool.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "in.txt").touch()
+    (tmp_path / "sub" / "CMakeLists.txt").write_text("""\
+add_custom_command(OUTPUT gen.txt other.txt
+  COMMAND ${CMAKE_COMMAND} -E touch gen.txt other.txt)
+add_custom_command(OUTPUT out.txt
+  COMMAND ${CMAKE_COMMAND} -E touch out.txt
+  MAIN_DEPENDENCY $<1:in.txt>
+  DEPENDS $<TARGET_FILE:tool> $<1:gen.txt> $<0:in.txt>
+    $<1:${CMAKE_CURRENT_BINARY_DIR}/other.txt>)
+add_custom_target(files ALL DEPENDS out.txt $<1:tool>)
+""")
+    _configure_and_build(
+        tmp_path, "add_executable(tool tool.c)\nadd_subdirectory(sub other_build)\n"
+    )
+
+    ninja_content = re.sub(r"\$\n +", "", (tmp_path / "build.ninja").read_text())
+    tool = f"$builddir/tool{EXE_EXT}"
+    assert (
+        "build $builddir/other_build/out.txt: custom_command sub/in.txt "
+        f"{tool} $builddir/other_build/gen.txt $builddir/other_build/other.txt\n"
+    ) in ninja_content
+    assert f"build files: phony $builddir/other_build/out.txt {tool}\n" in ninja_content

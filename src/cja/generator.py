@@ -2244,6 +2244,37 @@ def generate_ninja(
                 return f"$builddir/{d}"
             return d
 
+        def _dependency_nodes(
+            dep: str, source_dir: Path | None, binary_dir: str
+        ) -> list[str]:
+            """The ninja nodes of a DEPENDS of a custom command or target.
+
+            A generator expression may stand for a list, or for nothing. Like
+            in CMake, a relative path that it evaluates to is about the
+            directories of the command, as one without is, see
+            BuildContext.custom_command_dependency().
+            """
+            has_genex = "$<" in dep
+            nodes: list[str] = []
+            for d in _expand_genex(dep).split(";"):
+                if not d:
+                    continue
+                relative = (
+                    make_relative(d, ctx.build_dir) if is_cmake_absolute_path(d) else d
+                )
+                if relative != d:
+                    d = f"$builddir/{relative}"
+                elif (
+                    has_genex
+                    # $<TARGET_FILE:...> and the like evaluate to ninja nodes
+                    and d != "$builddir"
+                    and not d.startswith("$builddir/")
+                    and not ctx.is_dependency_target(d)
+                ):
+                    d = ctx.custom_command_dependency(d, source_dir, binary_dir or None)
+                nodes.append(_resolve_dependency(d))
+            return nodes
+
         def _absolute_target_file(ninja_path: str) -> str:
             """Convert a $builddir/... ninja path to an absolute filesystem path."""
             if ninja_path.startswith("$builddir/"):
@@ -2549,16 +2580,14 @@ def generate_ninja(
                 for command in custom_cmd.commands
             ]
 
-            depends = [
-                _resolve_dependency(d)
-                for dep in custom_cmd.depends
-                # A generator expression may stand for a list, or for nothing.
-                for d in _expand_genex(dep).split(";")
-                if d
-            ]
             main_dep = custom_cmd.main_dependency
-            if main_dep:
-                depends.insert(0, _resolve_dependency(main_dep))
+            depends = [
+                node
+                for dep in ([main_dep] if main_dep else []) + custom_cmd.depends
+                for node in _dependency_nodes(
+                    dep, custom_cmd.source_dir, custom_cmd.binary_dir
+                )
+            ]
 
             depfile_variables: dict[str, str] = {}
             depfile = _expand_genex(custom_cmd.depfile or "")
@@ -2623,21 +2652,13 @@ def generate_ninja(
         custom_target_all: list[str] = []
         for ct in ctx.custom_targets:
             genex_origin = (ct.defined_file, ct.defined_line)
-            ct_depends = []
-            for raw in ct.depends:
-                # DEPENDS may carry generator expressions and arrive as a single
-                # ";"-joined list element (e.g. ${RESOURCE_FILES_BINDIR}).
-                for d in _expand_genex(raw).split(";"):
-                    if not d:
-                        continue
-                    if Path(d).is_absolute():
-                        rel = make_relative(d, ctx.build_dir)
-                        if rel != d:
-                            ct_depends.append(f"$builddir/{rel}")
-                        else:
-                            ct_depends.append(d)
-                    else:
-                        ct_depends.append(_resolve_dependency(d))
+            # DEPENDS may arrive as a single ";"-joined list element (e.g.
+            # ${RESOURCE_FILES_BINDIR}).
+            ct_depends = [
+                node
+                for raw in ct.depends
+                for node in _dependency_nodes(raw, ct.source_dir, ct.binary_dir)
+            ]
 
             ct_dep_order_only = _target_order_only(ct.dependencies)
 
