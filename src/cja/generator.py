@@ -894,6 +894,17 @@ def framework_link_flags(
     return flags
 
 
+# A shared library or a framework, after the directory that it's in
+_SHARED_LIBRARY_RE = re.compile(
+    r"(.+)/(?:[^/]+\.framework(?:/.*)?|[^/]+\.(?:so[0-9.]*|dylib))"
+)
+# Where shared libraries are found without an RPATH, also e.g.
+# /usr/lib/x86_64-linux-gnu
+_SYSTEM_LIBRARY_DIR_RE = re.compile(
+    r"(?:/usr)?/lib(?:32|64|x32)?(?:/[^/]+-linux-[^/]+)?"
+)
+
+
 def _ninja_flag_path(path: str, source_dir: Path) -> str:
     """Format paths for Ninja flags and relativize paths under source_dir."""
     path = make_relative(path, source_dir)
@@ -2736,6 +2747,127 @@ def generate_ninja(
                     objects.extend(object_lib_objects.get(library.name, []))
             return list(dict.fromkeys(objects))
 
+        def _built_library_dir(name: str) -> str | None:
+            """The directory of a shared library that this build makes."""
+            library = ctx.get_library(name)
+            if library is None or library.lib_type != "SHARED" or library.imported:
+                return None
+            return to_posix_path(os.path.abspath(_target_output(library)[0]))
+
+        def _external_library_dirs(name: str) -> list[str]:
+            """The directories of the shared libraries that are linked for a
+            link item that this build doesn't make, but not the ones of the
+            system, where they're found anyway."""
+            library = ctx.get_library(name)
+            dirs: list[str] = []
+            if library is not None:
+                paths = [imported_libraries.get(library.name, "")]
+            elif name in ctx.imported_targets:
+                paths = split_flags(ctx.imported_targets[name].libs)
+                dirs.extend(path[2:] for path in paths if path.startswith("-L"))
+            else:
+                paths = [name]
+            for path in paths:
+                match = _SHARED_LIBRARY_RE.fullmatch(path)
+                if match and not path.startswith("-"):
+                    dirs.append(match.group(1))
+            return [directory for directory in dirs if not _is_system_dir(directory)]
+
+        def _is_system_dir(directory: str) -> bool:
+            return (
+                _SYSTEM_LIBRARY_DIR_RE.fullmatch(os.path.normpath(directory)) is not None
+                or directory in implicit_framework_dirs
+            )
+
+        def _is_in_project(directory: str) -> bool:
+            path = Path(os.path.abspath(directory))
+            return any(
+                path.is_relative_to(os.path.abspath(project_dir))
+                for project_dir in (ctx.source_dir, ctx.build_dir)
+            )
+
+        def _install_rpath(
+            target: Library | Executable, link_directories: list[str], libraries: list[str]
+        ) -> list[str]:
+            """The INSTALL_RPATH of a target and, with
+            INSTALL_RPATH_USE_LINK_PATH, the directories outside of the project
+            that it links libraries from."""
+            if is_truthy(ctx.variable_value("CMAKE_SKIP_INSTALL_RPATH")):
+                return []
+            rpath = _evaluate_for_target(
+                ctx,
+                target.properties.get("INSTALL_RPATH", ""),
+                target.name,
+                ctx.variables,
+                link_language=link_languages.get(target.name),
+            ).split(";")
+            if is_truthy(target.properties.get("INSTALL_RPATH_USE_LINK_PATH", "")):
+                link_dirs = [
+                    to_posix_path(ctx.source_dir / directory)
+                    for directory in link_directories
+                    if not _is_system_dir(directory)
+                ]
+                for name in libraries:
+                    link_dirs.extend(_external_library_dirs(name))
+                rpath.extend(
+                    directory for directory in link_dirs if not _is_in_project(directory)
+                )
+            return [directory for directory in rpath if directory]
+
+        @functools.cache
+        def _libraries_linked_by(name: str) -> tuple[str, ...]:
+            library = ctx.get_library(name)
+            if library is None or _built_library_dir(name) is None:
+                return ()
+            return tuple(order_link_libraries(library.name, library.link_libraries))
+
+        def _indirect_library_dirs(libraries: list[str]) -> list[str]:
+            """The directories of the shared libraries that aren't among the
+            linked ones, but that those are linked with."""
+            dirs: list[str] = []
+            seen = set(libraries)
+            queue = list(libraries)
+            while queue:
+                for name in _libraries_linked_by(queue.pop(0)):
+                    if name in seen:
+                        continue
+                    seen.add(name)
+                    queue.append(name)
+                    built = _built_library_dir(name)
+                    dirs.extend([built] if built else _external_library_dirs(name))
+            return dirs
+
+        def _rpath_flags(
+            target: Library | Executable, link_directories: list[str], libraries: list[str]
+        ) -> list[str]:
+            """The flags for finding the shared libraries that a target needs.
+
+            Like CMake, that's through an RPATH with the ones of the build
+            tree, so that binaries run from any working directory. With
+            BUILD_WITH_INSTALL_RPATH, it's the one for the installed target.
+            """
+            system = platform.system()
+            if system == "Windows":
+                return []
+            if is_truthy(ctx.variable_value("CMAKE_SKIP_RPATH")):
+                rpath = []
+            elif is_truthy(target.properties.get("BUILD_WITH_INSTALL_RPATH", "")):
+                rpath = _install_rpath(target, link_directories, libraries)
+            else:
+                rpath = [built for name in libraries if (built := _built_library_dir(name))]
+            rpath = list(dict.fromkeys(rpath))
+            if system == "Darwin":
+                # A Mach-O file has an entry for each directory, which the
+                # linker is given one at a time. For ELF it's one list.
+                return [_escape_flag(f"-Wl,-rpath,{directory}") for directory in rpath]
+            flags = [_escape_flag(f"-Wl,-rpath,{':'.join(rpath)}")] if rpath else []
+            # GNU ld also looks for what the linked libraries need, for which
+            # their RPATH doesn't help if it's the one for the installed library
+            indirect = dict.fromkeys(_indirect_library_dirs(libraries))
+            if indirect:
+                flags.append(_escape_flag(f"-Wl,-rpath-link,{':'.join(indirect)}"))
+            return flags
+
         def link_libraries_inputs_and_flags(
             target: Library | Executable, expanded_link_libraries: list[str]
         ) -> tuple[list[str], list[str], list[str]]:
@@ -2842,25 +2974,9 @@ def generate_ninja(
                                     link_depends.append(node)
                     else:
                         link_flags.append(f"-l{lib_name}")
-            if platform.system() != "Windows":
-                # Like CMake, find shared libraries of the build tree through
-                # the RPATH, so that binaries run from any working directory
-                rpath_dirs = list(
-                    dict.fromkeys(
-                        to_posix_path(os.path.abspath(_target_output(linked_lib)[0]))
-                        for linked_lib in map(ctx.get_library, expanded_link_libraries)
-                        if linked_lib
-                        and linked_lib.lib_type == "SHARED"
-                        and not linked_lib.imported
-                    )
-                )
-                # A Mach-O file has an entry for each directory, which the
-                # linker is given one at a time. For ELF it's one list.
-                if platform.system() != "Darwin" and rpath_dirs:
-                    rpath_dirs = [":".join(rpath_dirs)]
-                link_flags.extend(
-                    _quote_if_spaced(f"-Wl,-rpath,{rpath}") for rpath in rpath_dirs
-                )
+            link_flags.extend(
+                _rpath_flags(target, link_directories, expanded_link_libraries)
+            )
             return link_inputs, link_flags, link_depends
 
         def _collect_directory_property_chain(

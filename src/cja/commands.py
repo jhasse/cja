@@ -341,7 +341,14 @@ def _default_target_properties(ctx: BuildContext) -> dict[str, str]:
     win32_executable = ctx.variables.get("CMAKE_WIN32_EXECUTABLE", "")
     if win32_executable:
         properties["WIN32_EXECUTABLE"] = win32_executable
-    for prop in ("C_VISIBILITY_PRESET", "CXX_VISIBILITY_PRESET", "VISIBILITY_INLINES_HIDDEN"):
+    for prop in (
+        "C_VISIBILITY_PRESET",
+        "CXX_VISIBILITY_PRESET",
+        "VISIBILITY_INLINES_HIDDEN",
+        "BUILD_WITH_INSTALL_RPATH",
+        "INSTALL_RPATH",
+        "INSTALL_RPATH_USE_LINK_PATH",
+    ):
         value = ctx.variables.get(f"CMAKE_{prop}", "")
         if value and value != UNDEFINED_VAR_SENTINEL:
             properties[prop] = value
