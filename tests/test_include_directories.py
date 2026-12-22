@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from cja import generator
+from cja import compilers
 from cja.generator import BuildContext, configure, process_commands
 from cja.parser import Command
 from tests.helpers import copy_unignored_tree, include_flags
@@ -380,7 +380,7 @@ def test_parse_include_search_list() -> None:
         " /after\n"
     )
 
-    assert generator._parse_include_search_list(output) == [
+    assert compilers._parse_include_search_list(output) == [
         "/usr/include/c++/14",
         "/usr/include",
     ]

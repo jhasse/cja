@@ -3,7 +3,7 @@
 import pytest
 import termcolor
 
-from cja import generator
+from cja import compilers, generator
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -51,7 +51,7 @@ def _unknown_standard_default(
     with compiler_standard_default.
     """
     if request.node.get_closest_marker("compiler_standard_default") is None:
-        monkeypatch.setattr(generator, "_infer_standard_default", lambda *_: None)
+        monkeypatch.setattr(compilers, "_infer_standard_default", lambda *_: None)
 
 
 @pytest.fixture(autouse=True)

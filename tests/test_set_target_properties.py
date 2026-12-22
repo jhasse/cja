@@ -142,7 +142,7 @@ def test_set_target_properties_win32_executable_gnu_flag(
     """MinGW-style toolchains should keep -mwindows."""
     monkeypatch.setattr("cja.generator.platform.system", lambda: "Windows")
     # Prevent configure from auto-detecting MSVC_VERSION from the host clang.
-    monkeypatch.setattr("cja.generator._infer_msvc_version", lambda _cc: "")
+    monkeypatch.setattr("cja.compilers._infer_msvc_version", lambda _cc: "")
 
     source_dir = tmp_path / "src"
     source_dir.mkdir()

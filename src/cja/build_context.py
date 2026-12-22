@@ -107,7 +107,7 @@ class TrackedDict(dict[str, str]):
         return new
 
 
-def _default_c_compiler() -> str:
+def default_c_compiler() -> str:
     """Pick a sensible default C compiler command for the host platform."""
     env_cc = os.getenv("CC")
     if env_cc:
@@ -117,7 +117,7 @@ def _default_c_compiler() -> str:
     return "cc"
 
 
-def _default_cxx_compiler() -> str:
+def default_cxx_compiler() -> str:
     """Pick a sensible default C++ compiler command for the host platform."""
     env_cxx = os.getenv("CXX")
     if env_cxx:
@@ -322,8 +322,10 @@ class BuildContext:
     configure_depends: set[Path] = field(default_factory=set)
     configure_depend_globs: list[ConfigureDependGlob] = field(default_factory=list)
     include_guarded_files: set[Path] = field(default_factory=set)
-    c_compiler: str = field(default_factory=_default_c_compiler)
-    cxx_compiler: str = field(default_factory=_default_cxx_compiler)
+    c_compiler: str = field(default_factory=default_c_compiler)
+    cxx_compiler: str = field(default_factory=default_cxx_compiler)
+    # Whether they're final, see enable_compilers()
+    compilers_chosen: bool = False
     # argv behind CMAKE_COMMAND; kept as a list because the joined variable
     # can't distinguish a path with spaces from a multi-word command.
     cja_cmd: list[str] = field(default_factory=list)

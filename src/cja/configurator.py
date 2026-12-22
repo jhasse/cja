@@ -83,6 +83,7 @@ from .commands import (
     source_file_key,
     source_file_scopes,
 )
+from .compilers import enable_compilers
 from .config_utils import (
     _render_basic_package_version_file,
     _render_package_init_block,
@@ -1517,6 +1518,7 @@ def process_commands(
                     ctx.variables["PROJECT_IS_TOP_LEVEL"] = top_level
                     ctx.set_cache(f"{project_name}_IS_TOP_LEVEL", top_level)
                     init_compiler_flag_cache_vars(ctx)
+                    enable_compilers(ctx)
                     init_project_cache_vars(ctx)
                     current_binary_dir = ctx.variables.get(
                         "CMAKE_CURRENT_BINARY_DIR", to_posix_path(ctx.build_dir)

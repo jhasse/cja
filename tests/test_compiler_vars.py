@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from cja.generator import configure
+from cja.generator import BuildContext, configure
 
 
 def test_cmake_c_compiler(tmp_path: Path) -> None:
@@ -170,3 +170,164 @@ def test_compile_features_variables(tmp_path: Path) -> None:
     assert "cxx_constexpr" in cxx_features
     assert cxx_features[-1] == "cxx_std_26"
     assert ctx.variables["HAS_C99"] == "yes"
+
+
+def _configure(
+    source_dir: Path, cmakelists: str, variables: dict[str, str] | None = None
+) -> tuple[BuildContext, str]:
+    """The context and the build.ninja of a project."""
+    (source_dir / "CMakeLists.txt").write_text(cmakelists)
+    ctx = configure(source_dir, "build", variables=variables, strict=True, quiet=True)
+    return ctx, (source_dir / "build.ninja").read_text()
+
+
+@pytest.fixture
+def _gcc_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CC", "gcc")
+    monkeypatch.setenv("CXX", "g++")
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+@pytest.mark.parametrize("cache", ["", ' CACHE STRING ""'])
+def test_set_compiler_before_project(tmp_path: Path, cache: str) -> None:
+    """The project can choose the compilers before project(), which detects
+    what the other variables say about them."""
+    ctx, ninja = _configure(
+        tmp_path,
+        f"set(CMAKE_C_COMPILER clang{cache})\n"
+        f"set(CMAKE_CXX_COMPILER clang++{cache})\n"
+        "project(test_compiler)\n"
+        'set(ID_AFTER_PROJECT "${CMAKE_CXX_COMPILER_ID}")\n',
+    )
+
+    assert "cc = clang\n" in ninja
+    assert "cxx = clang++\n" in ninja
+    assert ctx.variables["CMAKE_C_COMPILER"] == "clang"
+    assert ctx.variables["CMAKE_CXX_COMPILER"] == "clang++"
+    assert ctx.variables["CMAKE_C_COMPILER_ID"] == "Clang"
+    assert ctx.variables["ID_AFTER_PROJECT"] == "Clang"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_set_compiler_before_project_and_on_command_line(tmp_path: Path) -> None:
+    """Like for other variables, -D takes precedence over a cache entry of the
+    project, but not over a normal variable."""
+    ctx, ninja = _configure(
+        tmp_path,
+        "set(CMAKE_C_COMPILER clang)\n"
+        'set(CMAKE_CXX_COMPILER clang++ CACHE STRING "")\n'
+        "project(test_compiler)\n",
+        variables={"CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++"},
+    )
+
+    assert "cc = clang\n" in ninja
+    assert "cxx = g++\n" in ninja
+    assert ctx.variables["CMAKE_C_COMPILER_ID"] == "Clang"
+    assert ctx.variables["CMAKE_CXX_COMPILER_ID"] == "GNU"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_compiler_is_not_defined_before_project(tmp_path: Path) -> None:
+    """So a project can have a default for it, which -D overrides."""
+    cmakelists = (
+        "if(NOT DEFINED CMAKE_CXX_COMPILER)\n"
+        "  set(CMAKE_CXX_COMPILER clang++)\n"
+        "endif()\n"
+        "if(DEFINED CMAKE_CXX_COMPILER_ID)\n"
+        "  set(ID_BEFORE_PROJECT yes)\n"
+        "endif()\n"
+        "project(test_compiler)\n"
+    )
+
+    ctx, ninja = _configure(tmp_path, cmakelists)
+    assert "cxx = clang++\n" in ninja
+    assert "ID_BEFORE_PROJECT" not in ctx.variables
+
+    _, ninja = _configure(tmp_path, cmakelists, {"CMAKE_CXX_COMPILER": "c++"})
+    assert "cxx = c++\n" in ninja
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_set_compiler_environment_before_project(tmp_path: Path) -> None:
+    """CC and CXX are read by project(), unless CMAKE_<LANG>_COMPILER is set."""
+    ctx, ninja = _configure(
+        tmp_path,
+        "set(ENV{CC} clang)\n"
+        "set(ENV{CXX} clang++)\n"
+        "set(CMAKE_C_COMPILER gcc)\n"
+        "project(test_compiler)\n",
+    )
+
+    assert "cc = gcc\n" in ninja
+    assert "cxx = clang++\n" in ninja
+    assert ctx.variables["CMAKE_CXX_COMPILER"] == "clang++"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_compiler_not_found_before_project(tmp_path: Path) -> None:
+    """The default is used if e.g. a find_program() for it found nothing."""
+    ctx, ninja = _configure(
+        tmp_path,
+        "find_program(CMAKE_CXX_COMPILER NAMES cja-no-such-compiler)\n"
+        "project(test_compiler)\n",
+    )
+
+    assert "cxx = g++\n" in ninja
+    assert ctx.variables["CMAKE_CXX_COMPILER"] == "g++"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_set_compiler_after_project(tmp_path: Path) -> None:
+    """That's too late, also for the project() of a subdirectory."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "CMakeLists.txt").write_text("project(sub)\n")
+    _, ninja = _configure(
+        tmp_path,
+        "project(test_compiler)\n"
+        "set(CMAKE_CXX_COMPILER clang++)\n"
+        "add_subdirectory(sub)\n",
+    )
+
+    assert "cxx = g++\n" in ninja
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_first_project_in_subdirectory_chooses_compiler(tmp_path: Path) -> None:
+    """The compilers are the same for all directories, so the top-level
+    project() can't change them after the one of a subdirectory."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "CMakeLists.txt").write_text(
+        "set(CMAKE_CXX_COMPILER clang++)\nproject(sub)\n"
+    )
+    ctx, ninja = _configure(
+        tmp_path,
+        "add_subdirectory(sub)\nset(CMAKE_CXX_COMPILER g++)\nproject(test_compiler)\n",
+    )
+
+    assert "cxx = clang++\n" in ninja
+    assert ctx.variables["CMAKE_CXX_COMPILER"] == "clang++"
+    assert ctx.variables["CMAKE_CXX_COMPILER_ID"] == "Clang"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_compiler_without_project(tmp_path: Path) -> None:
+    """Like in CMake, that's as if there was a project() at the beginning."""
+    ctx, ninja = _configure(
+        tmp_path,
+        'set(ID_AT_START "${CMAKE_CXX_COMPILER_ID}")\nset(CMAKE_CXX_COMPILER clang++)\n',
+    )
+
+    assert "cxx = g++\n" in ninja
+    assert ctx.variables["ID_AT_START"] == "GNU"
+
+
+@pytest.mark.usefixtures("_gcc_by_default")
+def test_compiler_if_project_is_not_reached(tmp_path: Path) -> None:
+    ctx, ninja = _configure(
+        tmp_path,
+        "if(FALSE)\n  project(test_compiler)\nendif()\n",
+        variables={"CMAKE_CXX_COMPILER": "clang++"},
+    )
+
+    assert "cxx = clang++\n" in ninja
+    assert ctx.variables["CMAKE_CXX_COMPILER_ID"] == "Clang"
