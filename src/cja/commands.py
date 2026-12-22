@@ -345,6 +345,7 @@ def _default_target_properties(ctx: BuildContext) -> dict[str, str]:
         "C_VISIBILITY_PRESET",
         "CXX_VISIBILITY_PRESET",
         "VISIBILITY_INLINES_HIDDEN",
+        "COMPILE_WARNING_AS_ERROR",
         "BUILD_WITH_INSTALL_RPATH",
         "INSTALL_RPATH",
         "INSTALL_RPATH_USE_LINK_PATH",

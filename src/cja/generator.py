@@ -57,6 +57,7 @@ from .utils import (
     default_archiver,
     ipo_flag,
     is_cmake_absolute_path,
+    is_on,
     is_truthy,
     is_verbatim_include,
     link_option_args,
@@ -3322,7 +3323,7 @@ def generate_ninja(
             return node
 
         def _language_compile_flags(
-            target_name: str,
+            target: Library | Executable,
             base_flags: list[str],
             raw_options: list[str],
             language: str,
@@ -3341,7 +3342,7 @@ def generate_ninja(
                     include_flags = _include_directory_flags(
                         ctx,
                         language_dependent.include_directories[index],
-                        target_name,
+                        target.name,
                         language,
                     )
                     flags.extend(f for f in include_flags if f not in flags)
@@ -3353,7 +3354,7 @@ def generate_ninja(
                     directory
                     for raw in language_dependent.system_include_directories
                     for directory in _evaluate_list_for_target(
-                        ctx, raw, target_name, language
+                        ctx, raw, target.name, language
                     )
                     if directory
                 },
@@ -3362,14 +3363,14 @@ def generate_ninja(
             )
             for definition in language_dependent.definitions:
                 for flag in _compile_definition_flags(
-                    ctx, definition, target_name, language
+                    ctx, definition, target.name, language
                 ):
                     if flag not in flags:
                         flags.append(flag)
             own_options: set[str] = set()
             for option in raw_options:
                 opt = _evaluate_for_target(
-                    ctx, option, target_name, ctx.variables, language
+                    ctx, option, target.name, ctx.variables, language
                 )
                 for sub_opt in opt.split(";"):
                     option_flags = _option_flags(sub_opt)
@@ -3393,6 +3394,10 @@ def generate_ninja(
             # unless the target's own compile options ask for it.
             if default and default_flag not in own_options:
                 flags = [flag for flag in flags if flag != default_flag]
+            # Like in CMake, it comes after the options of the target, so only
+            # those of a source can turn it off with -Wno-error.
+            if is_on(target.properties.get("COMPILE_WARNING_AS_ERROR", "")):
+                flags.append("-Werror")
             return flags
 
         def _target_pch_headers(
@@ -3479,7 +3484,7 @@ def generate_ninja(
                 pch_node = f"{header_node}.gch"
                 register_output(pch_node, target.defined_file, target.defined_line)
                 pch_flags = _language_compile_flags(
-                    target.name, base_flags, raw_options, language, language_dependent
+                    target, base_flags, raw_options, language, language_dependent
                 )
                 n.build(
                     pch_node,
@@ -3717,7 +3722,7 @@ def generate_ninja(
                 ).get(abs_source)
 
                 source_compile_flags = _language_compile_flags(
-                    lib.name,
+                    lib,
                     lib_compile_flags,
                     lib_compile_options_raw,
                     source_language,
@@ -4107,7 +4112,7 @@ def generate_ninja(
                 ).get(abs_source)
 
                 source_compile_flags = _language_compile_flags(
-                    exe.name,
+                    exe,
                     compile_flags,
                     exe_compile_options_raw,
                     source_language,
