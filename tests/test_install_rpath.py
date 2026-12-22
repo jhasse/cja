@@ -170,6 +170,7 @@ def test_install_rpath_generator_expressions(tmp_path: Path) -> None:
     assert _flags(tmp_path)[0] == ["/a:/b:/c"]
 
 
+@pytest.mark.skipif(platform.system() == "Windows", reason="there is no RPATH")
 @pytest.mark.usefixtures("_linux")
 def test_install_rpath_use_link_path(tmp_path: Path) -> None:
     """The directories that libraries are linked from are appended, except for

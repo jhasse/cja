@@ -108,7 +108,9 @@ def change_rpath(path: Path, old: str, new: str) -> None:
 
     Both are separated by colons. Other files don't have an RPATH.
     """
-    with path.open("r+b") as file:
+    # Unbuffered, as mmap moves the position of the file to the start on Windows,
+    # where closing a buffered one then fails to seek back over what it has read
+    with path.open("r+b", buffering=0) as file:
         if file.read(4) != b"\x7fELF":
             return
         with mmap.mmap(file.fileno(), 0) as data:
