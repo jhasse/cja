@@ -31,6 +31,7 @@ from .generator import (
     verify_globs,
 )
 from .project import project_command_specs, project_root
+from .rpath import RpathError, change_rpath
 from .utils import extract_archive, to_posix_path
 
 
@@ -1000,6 +1001,13 @@ def main() -> int:
         help=argparse.SUPPRESS,
     )
 
+    parser.add_argument(
+        "--change-rpath",
+        nargs=3,
+        metavar=("FILE", "OLD", "NEW"),
+        help=argparse.SUPPRESS,
+    )
+
     def add_configure_arguments(subparser: argparse.ArgumentParser, mode: str) -> None:
         # default=SUPPRESS so `cja --release build` keeps the parent flag
         subparser.add_argument(
@@ -1160,6 +1168,19 @@ def main() -> int:
             return transform_depfile(
                 Path(depfile), Path(output), Path(binary_dir), Path(source_dir)
             )
+
+        if args.change_rpath:
+            file, old, new = args.change_rpath
+            try:
+                change_rpath(Path(file), old, new)
+            except (OSError, RpathError) as e:
+                error_label = colored("error:", "red", attrs=["bold"])
+                print(
+                    f"{error_label} Can't change the RPATH of {file}: {e}",
+                    file=sys.stderr,
+                )
+                return 1
+            return 0
 
         if script_path is not None:
             return cmd_script(

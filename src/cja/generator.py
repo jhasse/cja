@@ -2747,6 +2747,16 @@ def generate_ninja(
                     objects.extend(object_lib_objects.get(library.name, []))
             return list(dict.fromkeys(objects))
 
+        installed_targets = {
+            name
+            for rule in ctx.install_targets
+            if is_installed(ctx, rule)
+            for name in rule.targets
+        }
+        # The arguments that change the RPATH in the installed file of a target,
+        # if it's another one than for the build tree
+        rpath_changes: dict[str, list[str]] = {}
+
         def _built_library_dir(name: str) -> str | None:
             """The directory of a shared library that this build makes."""
             library = ctx.get_library(name)
@@ -2844,23 +2854,60 @@ def generate_ninja(
 
             Like CMake, that's through an RPATH with the ones of the build
             tree, so that binaries run from any working directory. With
-            BUILD_WITH_INSTALL_RPATH, it's the one for the installed target.
+            BUILD_WITH_INSTALL_RPATH, it's the one for the installed target,
+            which otherwise replaces it when installing, see rpath_changes.
             """
             system = platform.system()
             if system == "Windows":
                 return []
-            if is_truthy(ctx.variable_value("CMAKE_SKIP_RPATH")):
-                rpath = []
-            elif is_truthy(target.properties.get("BUILD_WITH_INSTALL_RPATH", "")):
-                rpath = _install_rpath(target, link_directories, libraries)
-            else:
-                rpath = [built for name in libraries if (built := _built_library_dir(name))]
-            rpath = list(dict.fromkeys(rpath))
+            rpath: list[str] = []
+            install_rpath: list[str] = []
+            if not is_truthy(ctx.variable_value("CMAKE_SKIP_RPATH")):
+                install_rpath = list(
+                    dict.fromkeys(_install_rpath(target, link_directories, libraries))
+                )
+                if is_truthy(target.properties.get("BUILD_WITH_INSTALL_RPATH", "")):
+                    rpath = install_rpath
+                else:
+                    built_dirs = map(_built_library_dir, libraries)
+                    rpath = list(dict.fromkeys(filter(None, built_dirs)))
+            if not rpath and target.name in installed_targets:
+                # Without anything to find in the build tree, there's no need
+                # to change it when installing.
+                rpath = install_rpath
+            changed = target.name in installed_targets and rpath != install_rpath
             if system == "Darwin":
                 # A Mach-O file has an entry for each directory, which the
                 # linker is given one at a time. For ELF it's one list.
-                return [_escape_flag(f"-Wl,-rpath,{directory}") for directory in rpath]
-            flags = [_escape_flag(f"-Wl,-rpath,{':'.join(rpath)}")] if rpath else []
+                flags = [_escape_flag(f"-Wl,-rpath,{directory}") for directory in rpath]
+                if changed:
+                    flags.append("-Wl,-headerpad_max_install_names")
+                    rpath_changes[target.name] = [
+                        *(
+                            arg
+                            for directory in rpath
+                            if directory not in install_rpath
+                            for arg in ("-delete_rpath", directory)
+                        ),
+                        *(
+                            arg
+                            for directory in install_rpath
+                            if directory not in rpath
+                            for arg in ("-add_rpath", directory)
+                        ),
+                    ]
+                return flags
+            rpath_list = ":".join(rpath)
+            if changed:
+                # It's replaced in the file, so there has to be room. Slashes at
+                # the end don't matter for finding a directory, and with at least
+                # one, GNU ld can't use the end of it for another string too, e.g.
+                # the name of a function that's called like the directory.
+                new = ":".join(install_rpath)
+                room = len(os.fsencode(new)) - len(os.fsencode(rpath_list))
+                rpath_list += "/" * max(room, 1)
+                rpath_changes[target.name] = [rpath_list, new]
+            flags = [_escape_flag(f"-Wl,-rpath,{rpath_list}")] if rpath_list else []
             # GNU ld also looks for what the linked libraries need, for which
             # their RPATH doesn't help if it's the one for the installed library
             indirect = dict.fromkeys(_indirect_library_dirs(libraries))
@@ -4497,7 +4544,7 @@ def generate_ninja(
         # Generate install runner
         if ctx.install_targets or ctx.installs:
             # What's installed where; like in CMake, the last one counts.
-            installed: dict[str, tuple[str, bool]] = {}
+            installed: dict[str, tuple[str, bool, str]] = {}
             # The targets that install it: the one of its component, and
             # install itself unless it's EXCLUDE_FROM_ALL
             installed_by: dict[str, list[str]] = {}
@@ -4507,12 +4554,16 @@ def generate_ninja(
                 return make_relative(path, ctx.source_dir) if node == path else node
 
             def _install_file(
-                path: str, source: str, program: bool, component: tuple[str, bool]
+                path: str,
+                source: str,
+                program: bool,
+                component: tuple[str, bool],
+                rpath_change: str = "",
             ) -> None:
                 # Several components can install the same file, but there's
                 # only one file to install for a path.
-                if installed.get(path) != (source, program):
-                    installed[path] = (source, program)
+                if installed.get(path) != (source, program, rpath_change):
+                    installed[path] = (source, program, rpath_change)
                     installed_by[path] = []
                 name, exclude_from_all = component
                 for phony in (f"install/{name}", "" if exclude_from_all else "install"):
@@ -4548,6 +4599,10 @@ def generate_ninja(
                             source,
                             False,
                             target_component(target_rule, kind),
+                            " ".join(
+                                _quote_ninja_cmd_part(arg).replace("$", "$$")
+                                for arg in rpath_changes.get(target_name, [])
+                            ),
                         )
                         entry.location = to_posix_path(
                             os.path.normpath(f"{destination}/{file_name}")
@@ -4632,10 +4687,10 @@ def generate_ninja(
                             component,
                         )
 
+            cja_parts = ctx.cja_cmd or _resolve_cja_cmd()
+            cja_exe = " ".join(_quote_ninja_cmd_part(p) for p in cja_parts)
             if platform.system() == "Windows":
                 # There's no mkdir -p or cp, and no executable bit
-                cja_parts = ctx.cja_cmd or _resolve_cja_cmd()
-                cja_exe = " ".join(_quote_ninja_cmd_part(p) for p in cja_parts)
                 install_command = _join_command_lines(
                     [
                         f"{cja_exe} -E make_directory $out_dir",
@@ -4653,30 +4708,39 @@ def generate_ninja(
                 command=install_command,
                 description="Installing $out",
             )
-            if any(program for _, program in installed.values()):
+            if any(program for _, program, _ in installed.values()):
                 n.rule(
                     "install_program",
                     command=install_program_command,
                     description="Installing $out",
                 )
+            if any(rpath_change for _, _, rpath_change in installed.values()):
+                change_command = (
+                    "install_name_tool $rpath_change $out"
+                    if platform.system() == "Darwin"
+                    else f"{cja_exe} --change-rpath $out $rpath_change"
+                )
+                n.rule(
+                    "install_target",
+                    command=f"{install_command} && {change_command}",
+                    description="Installing $out",
+                )
             n.newline()
 
             install_nodes: dict[str, list[str]] = {"install": []}
-            for installed_path, (source, program) in installed.items():
+            for installed_path, (source, program, rpath_change) in installed.items():
                 node = _source_node(installed_path)
                 register_output(node, None, 0)
-                n.build(
-                    node,
-                    "install_program" if program else "install_file",
-                    source,
-                    variables={
-                        "out_dir": _quote_if_spaced(
-                            make_relative(
-                                installed_path.rpartition("/")[0], ctx.source_dir
-                            )
-                        )
-                    },
-                )
+                rule = "install_program" if program else "install_file"
+                install_variables: dict[str, str | list[str] | None] = {
+                    "out_dir": _quote_if_spaced(
+                        make_relative(installed_path.rpartition("/")[0], ctx.source_dir)
+                    )
+                }
+                if rpath_change:
+                    rule = "install_target"
+                    install_variables["rpath_change"] = rpath_change
+                n.build(node, rule, source, variables=install_variables)
                 for phony in installed_by[installed_path]:
                     install_nodes.setdefault(phony, []).append(node)
 
