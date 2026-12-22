@@ -580,6 +580,7 @@ SPECS: dict[str, CmdSpec] = {
     "check_include_files": spec("*", kwargs={"LANGUAGE": 1}),
     "check_ipo_supported": spec(kwargs={"RESULT": 1, "OUTPUT": 1, "LANGUAGES": "*"}),
     "check_library_exists": spec("*"),
+    "check_pie_supported": spec(kwargs={"OUTPUT_VARIABLE": 1, "LANGUAGES": "*"}),
     "check_symbol_exists": spec("*"),
     "check_cxx_symbol_exists": spec("*"),
     "check_type_size": spec("*", flags=("BUILTIN_TYPES_ONLY",), kwargs={"LANGUAGE": 1}),

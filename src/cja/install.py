@@ -710,6 +710,9 @@ def _interface_properties(
         "INTERFACE_LINK_DIRECTORIES": _installed_values(target.public_link_directories),
         "INTERFACE_LINK_LIBRARIES": link_libraries,
         "INTERFACE_LINK_OPTIONS": _installed_values(target.public_link_options),
+        "INTERFACE_POSITION_INDEPENDENT_CODE": _installed_values(
+            [target.properties.get("INTERFACE_POSITION_INDEPENDENT_CODE", "")]
+        ),
     }
     for name, items in values.items():
         if items:

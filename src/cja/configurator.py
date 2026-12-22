@@ -136,6 +136,9 @@ from .utils import (
     is_truthy,
     link_option_args,
     make_relative,
+    pie_link_flags,
+    pie_link_options,
+    position_independent_flags,
     split_flags,
     split_unquoted_list_args,
     status_marker,
@@ -155,8 +158,9 @@ def _check_compile_flags(
     """What a configure check of ``language`` is compiled with besides the
     flags of its own, like in the project that try_compile() of CMake creates:
     CMAKE_<LANG>_FLAGS, which come first, and the flag for CMAKE_<LANG>_STANDARD,
-    which comes after CMAKE_REQUIRED_FLAGS. The flags of a build type aren't
-    passed there either. Objective-C(++) is compiled like C(++).
+    which comes after CMAKE_REQUIRED_FLAGS, followed by the one for
+    CMAKE_POSITION_INDEPENDENT_CODE. The flags of a build type aren't passed
+    there either. Objective-C(++) is compiled like C(++).
     """
     # It imports this module
     from .generator import default_std_flags
@@ -164,7 +168,15 @@ def _check_compile_flags(
     lang = "CXX" if language in ("CXX", "OBJCXX") else "C"
     return (
         split_flags(ctx.variables.get(f"CMAKE_{lang}_FLAGS", "")),
-        default_std_flags(ctx.variables, lang, ctx.cxx_compiler),
+        [
+            *default_std_flags(ctx.variables, lang, ctx.cxx_compiler),
+            *position_independent_flags(
+                ctx.variables,
+                ctx.variable_value("CMAKE_POSITION_INDEPENDENT_CODE"),
+                ctx.variables.get("CMAKE_TRY_COMPILE_TARGET_TYPE", "")
+                != "STATIC_LIBRARY",
+            ),
+        ],
     )
 
 
@@ -174,11 +186,13 @@ def _check_source_compiles(
     language: str,
     fail_regexes: list[str],
     run: bool = False,
+    outputs: list[str] | None = None,
 ) -> bool:
     """Compile (and, unless CMAKE_TRY_COMPILE_TARGET_TYPE is STATIC_LIBRARY,
     link) a snippet of source code, honoring the CMAKE_REQUIRED_* variables,
     CMAKE_<LANG>_FLAGS and CMAKE_<LANG>_STANDARD.
-    With ``run``, the program is also run and has to exit with 0.
+    With ``run``, the program is also run and has to exit with 0. What the
+    compiler prints is added to ``outputs``.
 
     Mirrors the bits of CheckCSourceCompiles/CheckCXXSourceCompiles that real
     projects rely on (flags, defs, includes, libraries, link options and
@@ -296,15 +310,26 @@ def _check_source_compiles(
     cmd.extend(["-o", str(out_path), str(src_path)])
     if not compile_only:
         cmd.extend(required_link_options)
+        cmd.extend(
+            pie_link_flags(
+                ctx.variables,
+                "CXX" if language in ("CXX", "OBJCXX") else "C",
+                ctx.variables.get("CMAKE_POSITION_INDEPENDENT_CODE"),
+            )
+        )
         cmd.extend(required_libraries)
 
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    except OSError:
+    except OSError as e:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        if outputs is not None:
+            outputs.append(str(e))
         return False
 
     output = (result.stdout or "") + (result.stderr or "")
+    if outputs is not None:
+        outputs.append(output)
 
     success = result.returncode == 0
     if success and fail_regexes:
@@ -355,8 +380,14 @@ _CHECK_FLAG_FAIL_REGEXES = (
 )
 
 
-def _check_linker_flag(ctx: "BuildContext", language: str, flag: str) -> bool:
-    """Link a program with ``flag``, like check_linker_flag() of CMake."""
+def _check_linker_flag(
+    ctx: "BuildContext",
+    language: str,
+    flag: str,
+    outputs: list[str] | None = None,
+) -> bool:
+    """Link a program with ``flag``, like check_linker_flag() of CMake. What
+    the compiler prints is added to ``outputs``."""
     if language == "CXX":
         code = "int main() { return 0; }"
         language_regex = r"C\+\+"
@@ -379,7 +410,9 @@ def _check_linker_flag(ctx: "BuildContext", language: str, flag: str) -> bool:
     }
     os.environ.update(dict.fromkeys(saved_locale, "C"))
     try:
-        return _check_source_compiles(ctx, code, language, fail_regexes)
+        return _check_source_compiles(
+            ctx, code, language, fail_regexes, outputs=outputs
+        )
     finally:
         if saved_options is None:
             ctx.variables.pop("CMAKE_REQUIRED_LINK_OPTIONS", None)
@@ -390,6 +423,66 @@ def _check_linker_flag(ctx: "BuildContext", language: str, flag: str) -> bool:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def _handle_check_pie_supported(
+    ctx: "BuildContext", cmd: Command, args: list[str], strict: bool
+) -> None:
+    """Handle check_pie_supported([OUTPUT_VARIABLE <var>] [LANGUAGES <lang>...]).
+
+    Like in CMake, the results are the cache entries that make the generator
+    link executables like their POSITION_INDEPENDENT_CODE says.
+    """
+    output_variable = ""
+    languages: list[str] = []
+    unsupported: list[str] = []
+    keyword = ""
+    for arg in args:
+        if arg in ("OUTPUT_VARIABLE", "LANGUAGES"):
+            keyword = arg
+        elif keyword == "OUTPUT_VARIABLE":
+            output_variable = arg
+            keyword = ""
+        elif keyword == "LANGUAGES" and arg in ("C", "CXX", "OBJC", "OBJCXX"):
+            languages.append(arg)
+        else:
+            unsupported.append(arg)
+    ctx.check_unsupported_args(cmd, unsupported, strict)
+
+    messages: list[str] = []
+    for language in languages or ("C", "CXX"):
+        if not pie_link_options(ctx.variables, language, True):
+            ctx.set_cache(f"CMAKE_{language}_LINK_PIE_SUPPORTED", "NO")
+            ctx.set_cache(f"CMAKE_{language}_LINK_NO_PIE_SUPPORTED", "NO")
+            messages.append(
+                f"PIE and NO_PIE are not supported by linker for {language}\n"
+            )
+            continue
+        for mode in ("PIE", "NO_PIE"):
+            result_variable = f"CMAKE_{language}_LINK_{mode}_SUPPORTED"
+            if result_variable in ctx.variables:
+                continue
+            options = pie_link_options(ctx.variables, language, mode == "PIE")
+            outputs: list[str] = []
+            # In a scope of its own: the check isn't about what the project has
+            # chosen with these variables.
+            saved_variables = ctx.variables
+            ctx.variables = saved_variables.copy()
+            try:
+                ctx.variables.pop("CMAKE_POSITION_INDEPENDENT_CODE", None)
+                ctx.variables["CMAKE_REQUIRED_FLAGS"] = (
+                    "-fPIE" if mode == "PIE" else ""
+                )
+                supported = _check_linker_flag(
+                    ctx, language, ";".join(options), outputs
+                )
+            finally:
+                ctx.variables = saved_variables
+            ctx.set_cache(result_variable, "1" if supported else "")
+            if not supported:
+                messages.append(f"{mode} ({language}): {''.join(outputs)}\n")
+    if output_variable:
+        ctx.variables[output_variable] = "".join(messages)
 
 
 def _parse_source_check_args(args: list[str]) -> tuple[str, str, list[str]]:
@@ -1815,6 +1908,7 @@ def process_commands(
                         "CheckOBJCSourceRuns",
                         "CheckOBJCXXSourceRuns",
                         "CheckLinkerFlag",
+                        "CheckPIESupported",
                         "CheckStructHasMember",
                         "CMakePushCheckState",
                         "CheckCXXSymbolExists",
@@ -2063,6 +2157,9 @@ def process_commands(
                     ctx.variables[result_var] = "TRUE" if supported else "FALSE"
                 if output_var:
                     ctx.variables[output_var] = error_msg
+
+            case "check_pie_supported":
+                _handle_check_pie_supported(ctx, cmd, args, strict)
 
             case "check_type_size":
                 # check_type_size(<type> <var> [LANGUAGE <lang>] ...)

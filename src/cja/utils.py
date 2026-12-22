@@ -459,6 +459,51 @@ def ipo_flag(variables: dict[str, str]) -> str:
     return "-flto=auto"
 
 
+def position_independent_flags(
+    variables: dict[str, str], value: str, executable: bool
+) -> list[str]:
+    """What the sources of a target whose POSITION_INDEPENDENT_CODE is
+    ``value`` are compiled with. On Windows, there's no flag for it."""
+    if not is_on(value) or is_truthy(variables.get("WIN32", "")):
+        return []
+    return ["-fPIE" if executable else "-fPIC"]
+
+
+def pie_link_options(
+    variables: dict[str, str], language: str, pie: bool
+) -> list[str]:
+    """The options for linking an executable that is position-independent, or
+    one that isn't. There are none on Windows.
+
+    Like CMAKE_<LANG>_LINK_OPTIONS_PIE and CMAKE_<LANG>_LINK_OPTIONS_NO_PIE of
+    CMake.
+    """
+    if is_truthy(variables.get("WIN32", "")):
+        return []
+    compiler_id = variables.get(f"CMAKE_{language}_COMPILER_ID", "")
+    if is_truthy(variables.get("APPLE", "")) and "Clang" in compiler_id:
+        return ["-fPIE", "-Xlinker", "-pie"] if pie else ["-Xlinker", "-no_pie"]
+    return ["-fPIE", "-pie"] if pie else ["-no-pie"]
+
+
+def pie_link_flags(
+    variables: dict[str, str], language: str, value: str | None
+) -> list[str]:
+    """What an executable whose POSITION_INDEPENDENT_CODE is ``value``, which
+    is None if it isn't set, is linked with.
+
+    Like in CMake, that's nothing unless check_pie_supported() has found out
+    that the linker supports it.
+    """
+    if value is None or value == UNDEFINED_VAR_SENTINEL:
+        return []
+    pie = is_on(value)
+    supported = f"CMAKE_{language}_LINK_{'PIE' if pie else 'NO_PIE'}_SUPPORTED"
+    if not is_truthy(variables.get(supported, "")):
+        return []
+    return pie_link_options(variables, language, pie)
+
+
 def is_on(value: str) -> bool:
     """Check if a value is one of CMake's true constants (not numbers)."""
     return value.upper() in ("1", "ON", "YES", "TRUE", "Y")

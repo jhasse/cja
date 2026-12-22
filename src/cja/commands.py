@@ -353,6 +353,11 @@ def _default_target_properties(ctx: BuildContext) -> dict[str, str]:
         value = ctx.variables.get(f"CMAKE_{prop}", "")
         if value and value != UNDEFINED_VAR_SENTINEL:
             properties[prop] = value
+    # Also if it's empty: unlike without the property, executables are then
+    # linked with -no-pie.
+    pic = ctx.variables.get("CMAKE_POSITION_INDEPENDENT_CODE")
+    if pic is not None and pic != UNDEFINED_VAR_SENTINEL:
+        properties["POSITION_INDEPENDENT_CODE"] = pic
     for kind in ("RUNTIME", "LIBRARY", "ARCHIVE"):
         output_dir = ctx.variables.get(f"CMAKE_{kind}_OUTPUT_DIRECTORY", "")
         if output_dir and output_dir != UNDEFINED_VAR_SENTINEL:
@@ -2569,6 +2574,11 @@ def handle_add_library(
             resolved_sources.extend(_resolve_sources(ctx, source))
         include_directories = _collect_directory_include_dirs(ctx)
         default_properties = _default_target_properties(ctx)
+        # Like in CMake, the variable isn't about these.
+        if lib_type in ("SHARED", "MODULE"):
+            default_properties["POSITION_INDEPENDENT_CODE"] = "True"
+        elif lib_type == "INTERFACE":
+            default_properties.pop("POSITION_INDEPENDENT_CODE", None)
         if exclude_from_all:
             default_properties["EXCLUDE_FROM_ALL"] = "TRUE"
         # Unlike executables, libraries get CMAKE_<CONFIG>_POSTFIX.

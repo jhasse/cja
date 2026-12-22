@@ -62,6 +62,8 @@ from .utils import (
     is_verbatim_include,
     link_option_args,
     make_relative,
+    pie_link_flags,
+    position_independent_flags,
     resolve_cmake_path,
     split_flags,
     strip_generator_expressions,
@@ -2961,6 +2963,14 @@ def generate_ninja(
                 _escape_flag(flag)
                 for flag in split_flags(target.properties.get("LINK_FLAGS", ""))
             )
+            if isinstance(target, Executable):
+                link_flags.extend(
+                    pie_link_flags(
+                        ctx.variables,
+                        _link_language(target),
+                        target.properties.get("POSITION_INDEPENDENT_CODE"),
+                    )
+                )
             for lib_name in expanded_link_libraries:
                 linked_lib = ctx.get_library(lib_name)
                 if linked_lib and linked_lib.lib_type == "INTERFACE":
@@ -3271,6 +3281,41 @@ def generate_ninja(
                 link_languages[target.name] = language
             return link_languages[target.name]
 
+        def _apply_position_independent_requirements(
+            target: Library | Executable,
+        ) -> None:
+            """Set the POSITION_INDEPENDENT_CODE of a target that has none to
+            the INTERFACE_POSITION_INDEPENDENT_CODE of what it links.
+
+            Like in CMake, it's an error if these don't agree with each other
+            or with the property of the target.
+            """
+            prop = "POSITION_INDEPENDENT_CODE"
+            own = target.properties.get(prop)
+            agreed = None if own is None else is_on(own)
+            for name in expand_link_libraries(target.name, target.link_libraries):
+                requirement = ctx.target_property(name, f"INTERFACE_{prop}")
+                if requirement is None:
+                    continue
+                required = is_on(
+                    _evaluate_for_target(ctx, requirement, target.name, ctx.variables)
+                )
+                if agreed is None:
+                    agreed = required
+                elif agreed != required:
+                    _genex_reporter(target.defined_file, target.defined_line)(
+                        f'The INTERFACE_{prop} property of "{name}" does not agree'
+                        f" with the value of {prop} already determined for"
+                        f' "{target.name}".'
+                        if own is None
+                        else f'Property {prop} on target "{target.name}" does not'
+                        f" match the INTERFACE_{prop} property requirement of"
+                        f' dependency "{name}".'
+                    )
+                    break
+            if own is None and agreed is not None:
+                target.properties[prop] = "1" if agreed else "0"
+
         order_nodes: dict[str, str | None] = {}
 
         def _order_node(target: Library | Executable) -> str | None:
@@ -3509,6 +3554,18 @@ def generate_ninja(
             if not (isinstance(target, Library) and target.is_alias):
                 _link_language(target)
 
+        # Before anything is evaluated with $<TARGET_PROPERTY> of it
+        if any(
+            "INTERFACE_POSITION_INDEPENDENT_CODE" in dependency.properties
+            for dependency in (*ctx.libraries, *ctx.imported_targets.values())
+        ):
+            for target in (*ctx.libraries, *ctx.executables):
+                if isinstance(target, Library) and (
+                    target.is_alias or target.imported or target.lib_type == "INTERFACE"
+                ):
+                    continue
+                _apply_position_independent_requirements(target)
+
         # Generate build statements for libraries
         for lib in ctx.libraries:
             if lib.is_alias:
@@ -3541,15 +3598,13 @@ def generate_ninja(
             runtime_flag = _msvc_runtime_library_flag(ctx, lib.properties)
             if runtime_flag:
                 lib_compile_flags.append(runtime_flag)
-            # SHARED/MODULE default to POSITION_INDEPENDENT_CODE ON (like CMake).
-            pic = lib.properties.get("POSITION_INDEPENDENT_CODE", "")
-            if not pic:
-                if lib.lib_type in ("SHARED", "MODULE"):
-                    pic = "TRUE"
-                else:
-                    pic = ctx.variables.get("CMAKE_POSITION_INDEPENDENT_CODE", "")
-            if is_truthy(pic) and not is_truthy(ctx.variables.get("WIN32", "")):
-                lib_compile_flags.append("-fPIC")
+            lib_compile_flags.extend(
+                position_independent_flags(
+                    ctx.variables,
+                    lib.properties.get("POSITION_INDEPENDENT_CODE", ""),
+                    executable=False,
+                )
+            )
             for option in dir_compile_options:
                 lib_compile_flags.extend(_compile_option_flags(ctx, option, lib.name))
             # What depends on the language is added for each source.
@@ -3934,6 +3989,13 @@ def generate_ninja(
             runtime_flag = _msvc_runtime_library_flag(ctx, exe.properties)
             if runtime_flag:
                 compile_flags.append(runtime_flag)
+            compile_flags.extend(
+                position_independent_flags(
+                    ctx.variables,
+                    exe.properties.get("POSITION_INDEPENDENT_CODE", ""),
+                    executable=True,
+                )
+            )
             for option in dir_compile_options:
                 compile_flags.extend(_compile_option_flags(ctx, option, exe.name))
             # What depends on the language is added for each source.
