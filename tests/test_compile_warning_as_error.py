@@ -10,7 +10,8 @@ from cja.generator import configure
 
 
 def _cflags(source_dir: Path, output: str) -> list[str]:
-    """The flags that an object file or precompiled header is compiled with."""
+    """The flags that an object file or precompiled header is compiled with,
+    without the MSVC runtime library that the toolchain adds on Windows."""
     # Undo the wrapping of long lines
     ninja = re.sub(r"\$\n +", "", (source_dir / "build.ninja").read_text())
     edge = re.search(
@@ -18,7 +19,8 @@ def _cflags(source_dir: Path, output: str) -> list[str]:
     )
     assert edge, f"no build edge for {output}"
     cflags = re.search(r"^  cflags = (.*)$", edge.group(1), re.MULTILINE)
-    return cflags.group(1).split() if cflags else []
+    flags = cflags.group(1).split() if cflags else []
+    return [flag for flag in flags if not flag.startswith("-fms-runtime-lib=")]
 
 
 def _write_project(source_dir: Path, cmake: str, *sources: str) -> None:
