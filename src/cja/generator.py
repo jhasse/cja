@@ -320,26 +320,50 @@ def _object_paths(target_name: str, obj_sources: list[str]) -> list[str]:
     return paths
 
 
-def _rc_manifest_deps(ctx: BuildContext, rc_path: str) -> list[str]:
-    """Extract manifest file paths referenced by RT_MANIFEST in .rc file."""
-    deps: list[str] = []
+# A statement of a .rc file whose resource is in another file, e.g.
+# 1 ICON "app.ico" or IDR_DATA RCDATA DISCARDABLE "data.bin". The type can also
+# be a number or defined by the user. There's no comma or string before the
+# filename, unlike in e.g. VALUE "OriginalFilename", "app.exe", as depending on
+# the executable would be a cycle.
+_RC_FILE_STATEMENT = re.compile(
+    r"""^[ \t]*(?![#/])[^\s",]+[ \t]+[^\s",]+
+        (?:[ \t]+(?:PRELOAD|LOADONCALL|FIXED|MOVEABLE|DISCARDABLE|PURE|IMPURE|SHARED|NONSHARED))*
+        [ \t]+(?:L?"([^"\n]+)"|([^\s",]+))""",
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
+
+
+def _rc_file_deps(
+    ctx: BuildContext, rc_path: str, generated: Collection[str] = ()
+) -> list[str]:
+    """The files that the resources of a .rc file are in, e.g. icons.
+
+    llvm-rc can't write a depfile, so ninja has to be told about them. Only
+    those that exist or that are generated (the outputs of custom commands,
+    relative to the build directory) are returned.
+    """
     abs_path = ctx.source_dir / rc_path
-    if not abs_path.exists():
-        return deps
     try:
         content = abs_path.read_text(encoding="utf-8", errors="replace")
-        # Match RT_MANIFEST "filename" or RT_MANIFEST 'filename'
-        for match in re.finditer(r"RT_MANIFEST\s+[\"']([^\"']+)[\"']", content, re.IGNORECASE):
-            manifest_ref = match.group(1)
-            rc_dir = Path(rc_path).parent
-            if rc_dir and rc_dir != Path("."):
-                manifest_path = (rc_dir / manifest_ref).as_posix()
-            else:
-                manifest_path = manifest_ref
-            deps.append(manifest_path)
-    except (OSError, UnicodeDecodeError):
-        pass
-    return deps
+    except OSError:
+        return []
+    deps: list[str] = []
+    for match in _RC_FILE_STATEMENT.finditer(content):
+        # Backslashes are escaped in .rc files, but don't have to be
+        filename = re.sub(r"\\+", "/", match.group(1) or match.group(2))
+        # Like llvm-rc, prefer the working directory, which is the source
+        # directory when ninja runs it, over the one of the .rc file.
+        for directory in (ctx.source_dir, abs_path.parent):
+            path = Path(os.path.normpath(directory / filename))
+            if path.is_relative_to(ctx.build_dir):
+                output = path.relative_to(ctx.build_dir).as_posix()
+                if output in generated:
+                    deps.append(f"$builddir/{output}")
+                    break
+            if path.is_file():
+                deps.append(make_relative(path.as_posix(), ctx.source_dir))
+                break
+    return list(dict.fromkeys(deps))
 
 
 def compile_feature_to_flag(
@@ -4267,7 +4291,9 @@ def generate_ninja(
                     rc_rel = Path(rc_source)
                     res_name = f"$builddir/{exe.name}_{rc_rel.stem}.res"
                     register_output(res_name, exe.defined_file, exe.defined_line)
-                    rc_deps = _rc_manifest_deps(ctx, rc_source)
+                    rc_deps = _rc_file_deps(
+                        ctx, rc_source, custom_command_outputs
+                    )
                     n.build(
                         res_name,
                         "rc",
