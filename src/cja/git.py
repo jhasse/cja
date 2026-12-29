@@ -122,6 +122,7 @@ class _Git:
                 TextColumn("[progress.data.speed]{task.fields[speed]}"),
                 "•",
                 TimeRemainingColumn(),
+                transient=True,
             )
             self._task = self._progress.add_task("", size="", speed="")
             self._progress.start()
@@ -140,10 +141,8 @@ class _Git:
             )
 
     def _finish(self) -> None:
-        """Leave the progress bar completed, like the one of a download."""
+        """Remove the progress bar."""
         if self._progress is not None:
-            task = self._progress.tasks[self._task]
-            self._progress.update(self._task, description="", completed=task.total)
             self._progress.stop()
             self._progress = None
 

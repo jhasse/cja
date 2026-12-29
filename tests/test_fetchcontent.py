@@ -656,7 +656,7 @@ def test_fetchcontent_git_output(
     _fetch_git(tmp_path, remote, ["GIT_TAG", "v2", "GIT_SHALLOW", "TRUE"])
     out, err = capfd.readouterr()
     assert out.startswith(f"Cloning mylib from {remote}\n")
-    assert len(out.splitlines()) == 2  # The progress bar
+    assert len(out.splitlines()) == 2  # Rich prints an empty line without a terminal
     assert "objects" not in out
     assert err == ""
 
